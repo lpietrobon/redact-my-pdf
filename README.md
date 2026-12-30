@@ -1,20 +1,91 @@
 # redact-my-pdf
 
-Local Python 3.11+ prototype for selectable-text PDFs. Keep rules and all PDFs private. The preview retains sensitive data. Review every page before sharing anything.
+Find and remove sensitive information from PDFs with selectable text. Processing runs locally. Built-in rules cover common US tax and contact details. Add personal rules for names, addresses, and identifiers.
+
+> [!WARNING]
+> **The preview still contains the original data.** Keep it private along with the source PDF and your rules. Review every page of the final PDF before sharing.
+
+## Quick start
+
+Use [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.11 or newer. Run these commands from the repository root. `uv run` handles dependencies automatically.
+
+### 1. Prepare your rules
 
 ```sh
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python -m unittest
 cp example.toml personal.toml
-# Edit personal.toml before continuing
-python veil.py preview input.pdf review.pdf --rules personal.toml
-python veil.py apply input.pdf result.pdf --rules personal.toml
 ```
 
-Use the same original and unchanged rules for both commands. Apply recomputes regions and ignores edits made in the preview. Use a new output path each time. Add --terms extra.txt to both commands for one phrase per line. Blank lines and lines starting with # are ignored.
+Replace the sample values in `personal.toml` with your own. To use only the built-in detectors, skip this step and omit `--rules personal.toml` from both commands.
 
-Repeat [[person]] for each person. Use explicit full aliases for nicknames or acronyms. Initials enable first initial plus surname. Standalone adds isolated first and last names and may remove common words. Matching ignores case and normalizes spacing within each line. Addresses expand common US street suffixes. Numeric identifiers tolerate separators. Automatic patterns include US tax ID formats, masked IDs, phone, email, labeled bank numbers and DOB. Review ambiguous numbers and adjacent fields.
+### 2. Preview the matches
 
-Apply flattens widgets, removes matched regions and copies pages into a fresh document without links, annotations or widgets. It reruns the same detectors and compares extracted dollar-prefixed amounts by page before writing. This cannot establish complete removal. No OCR, independent verification, exhaustive metadata scrub or guarantee of financial fidelity. Image-only and blank pages stop processing. Mixed images, outlines, split lines and unusual layouts can conceal missed text. Check rendered output and extracted text independently. Tests use synthetic documents only.
+```sh
+uv run --with-requirements requirements.txt python veil.py preview input.pdf review.pdf --rules personal.toml
+```
+
+Open `review.pdf` and check the outlined regions for missed names, exposed digits, and amounts marked by mistake. If you change the rules, generate another preview. Use a fresh output filename each time.
+
+### 3. Apply the redactions
+
+```sh
+uv run --with-requirements requirements.txt python veil.py apply input.pdf result.pdf --rules personal.toml
+```
+
+Use the **original PDF** and the same rules you reviewed. `apply` recalculates matches and ignores edits to the preview. Check both the rendered pages and the text you can extract from `result.pdf`.
+
+## Customize matching
+
+Use a TOML file for reusable rules and a text file for one-off phrases. You can combine them.
+
+### Personal rules
+
+Keep the document-wide lists above the first `[[person]]` section. Repeat that section for each person.
+
+```toml
+phrases = ["Private Client Services"]
+addresses = ["123 Maple Street"]
+identifiers = ["123-45-6789"]
+
+[[person]]
+first = "Samantha"
+middle = "Jane"
+last = "Mercer"
+aliases = ["Sam Mercer", "SJM"]
+initials = true
+standalone = false
+```
+
+| Rule | What it matches |
+| --- | --- |
+| `phrases` | Phrases with case and spacing variations on one line |
+| `addresses` | Common US street suffix variants such as `Street` and `St.` |
+| `identifiers` | Digits with optional spaces, periods, or hyphens |
+| `first`, `middle`, `last` | Variants such as `Samantha Mercer`, `Samantha J. Mercer`, and `Mercer, Samantha` |
+| `aliases` | Additional spellings, nicknames, or acronyms you list explicitly |
+| `initials` | Enables `S. Mercer` and `S Mercer` by default |
+| `standalone` | Set to `true` to match first or last names alone. Leave off for common words like `May` |
+
+### One-off phrases
+
+Append `--terms extra.txt` to **both** commands. Put one phrase per line in `extra.txt`. Blank lines and lines beginning with `#` are ignored.
+
+```text
+# Only for this document
+North Harbor Trust
+Client reference AZ-204
+```
+
+## What to verify
+
+- **Automatic matches.** Check US tax IDs, masked numbers, phone numbers, email addresses, and labeled bank details and birth dates. Other numbers can resemble IDs.
+- **Financial values.** The tool stops if dollar-prefixed amounts change on a page or its detectors still find matches. Check unlabeled amounts and table alignment yourself.
+- **Images and layout.** This prototype has no OCR. Blank or image-only pages stop processing. Images on mixed pages, outlined lettering, and text split across lines can escape detection.
+- **Hidden data.** The tool flattens form fields and copies pages into a new PDF without links, annotations, or widgets. It reuses the original detectors and cannot guarantee complete metadata or sensitive data removal.
+
+## Run the tests
+
+The regression tests generate synthetic PDFs locally.
+
+```sh
+uv run --with-requirements requirements.txt python -m unittest -v
+```
