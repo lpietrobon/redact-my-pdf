@@ -20,18 +20,31 @@ Replace the sample values in `personal.toml` with your own. To use only the buil
 ### 2. Preview the matches
 
 ```sh
-uv run --with-requirements requirements.txt python veil.py preview input.pdf review.pdf --rules personal.toml
+uv run --with-requirements requirements.txt python veil.py preview input.pdf --rules personal.toml
 ```
 
-Open `review.pdf` and check the outlined regions for missed names, exposed digits, and amounts marked by mistake. If you change the rules, generate another preview. Use a fresh output filename each time.
+Open `output/preview/input.pdf` and check the outlined regions for missed names, exposed digits, and amounts marked by mistake. If you change the rules, generate another preview. Use `--overwrite` to refresh an existing preview.
 
 ### 3. Apply the redactions
 
 ```sh
-uv run --with-requirements requirements.txt python veil.py apply input.pdf result.pdf --rules personal.toml
+uv run --with-requirements requirements.txt python veil.py apply input.pdf --rules personal.toml
 ```
 
-Use the **original PDF** and the same rules you reviewed. `apply` recalculates matches and ignores edits to the preview. Check both the rendered pages and the text you can extract from `result.pdf`.
+Use the **original PDF** and the same rules you reviewed. `apply` recalculates matches and ignores edits to the preview. Check both the rendered pages and the text you can extract from `output/input.pdf`.
+
+### Output options
+
+| Mode | Default for `docs/input.pdf` |
+| --- | --- |
+| `preview` | `./output/preview/input.pdf` (sensitive) |
+| `apply` | `./output/input.pdf` |
+
+Paths are relative to your working directory. Missing directories are created automatically. Use `-o` or `--output` to choose a path. The original positional output argument still works. Existing files require `--overwrite`, and the source is protected.
+
+```sh
+uv run --with-requirements requirements.txt python veil.py apply input.pdf -o clean.pdf --rules personal.toml --overwrite
+```
 
 ## Customize matching
 
@@ -43,8 +56,13 @@ Keep the document-wide lists above the first `[[person]]` section. Repeat that s
 
 ```toml
 phrases = ["Private Client Services"]
-addresses = ["123 Maple Street"]
+
+addresses = ["123 Maple Street", "Springfield", "62701", "IL 62701"]
+
 identifiers = ["123-45-6789"]
+account_numbers = ["001234567890", "AB-123456"]
+phones = ["415-555-0123"]
+birth_dates = ["1985-03-07"]
 
 [[person]]
 first = "Samantha"
@@ -52,6 +70,7 @@ middle = "Jane"
 last = "Mercer"
 aliases = ["Sam Mercer", "SJM"]
 initials = true
+split_fields = true
 standalone = false
 ```
 
@@ -59,11 +78,22 @@ standalone = false
 | --- | --- |
 | `phrases` | Phrases with case and spacing variations on one line |
 | `addresses` | Common US street suffix variants such as `Street` and `St.` |
+| `account_numbers` | Full account numbers including leading zeros or letters, with optional spaces or hyphens |
+| `phones` | Explicit US numbers, including digits-only and toll-free numbers |
+| `birth_dates` | Quoted YYYY-MM-DD dates, also matched in numeric US formats with or without labels |
+| `split_fields` | Enabled by default. Matches the first or last name alone on a PDF text line, including separate fields |
 | `identifiers` | Digits with optional spaces, periods, or hyphens |
 | `first`, `middle`, `last` | Variants such as `Samantha Mercer`, `Samantha J. Mercer`, and `Mercer, Samantha` |
 | `aliases` | Additional spellings, nicknames, or acronyms you list explicitly |
 | `initials` | Enables `S. Mercer` and `S Mercer` by default |
 | `standalone` | Set to `true` to match first or last names alone. Leave off for common words like `May` |
+
+### Matching tips
+
+- **Phones** — A formatted US number anywhere in the PDF also matches its digits-only version on every page. Unrecognized ten-digit strings stay visible. US toll-free numbers such as `1-800-829-4477` are excluded unless explicitly requested.
+- **Addresses** — Enter street, city and ZIP separately for split fields. Include `"IL 62701"` to cover the state beside the ZIP. Adding `"IL"` alone will also match unrelated state references. Check the preview for isolated state fields.
+- **Dates** — Automatic detection looks for a numeric US date on the same line as DOB, date of birth or birth date. Use `birth_dates` for unlabeled dates. This matches every occurrence of that date.
+- **Existing configurations** — Add new lists above the first `[[person]]`. Set `split_fields = false` inside a person section to disable isolated-name matching.
 
 ### One-off phrases
 

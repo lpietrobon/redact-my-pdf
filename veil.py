@@ -1,5 +1,7 @@
 """Local PDF review and redaction. Python 3.11+."""
 import argparse
+from datetime import date
+from tempfile import NamedTemporaryFile
 from collections import Counter
 from pathlib import Path
 import re
@@ -9,18 +11,47 @@ import pymupdf as pdf
 
 AUTO = [
     r"\d{3}[-. ]\d{2}[-. ]\d{4}", r"\d{9}", r"\d{2}-\d{7}",
-    r"[\w.+-]+@[\w.-]+\.\w+", r"(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]\d{4}",
+    r"[\w.+-]+@[\w.-]+\.\w+",
     r"(?:account|routing|acct|ip pin) *(?:number|no\.?)? *[:#]? *\d{4,17}",
-    r"(?:dob|date of birth) *:? *\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}",
+    r"(?:d\.?o\.?b\.?|date of birth|birth date) *:? *\d{1,2}[/.-]\d{1,2}[/.-](?:\d{4}|\d{2})",
     r"P\d{8}", r"(?:[x*]{3}[- ]?[x*]{2}|[x*]{4})[- ]?\d{4}",
 ]
 STREETS = "street:st road:rd drive:dr avenue:ave boulevard:blvd lane:ln court:ct apartment:apt".split()
 
 
+PHONE = re.compile(
+    r"(?<!\w)(?:\+?1[ .-]?)?(?:\((\d{3})\) *|(\d{3})[ .-]?)"
+    r"(\d{3})[ .-](\d{4})(?!\w)"
+)
+TOLL_FREE = {"800", "833", "844", "855", "866", "877", "888"}
+
+
+def document_rules(doc, config):
+    rules = patterns(config)
+    numbers = set()
+    for page in doc:
+        for match in PHONE.finditer(page.get_text()):
+            area, plain, exchange, line = match.groups()
+            area = area or plain
+            if area not in TOLL_FREE:
+                numbers.add(area + exchange + line)
+    for value in config.get("phones", []):
+        digits = re.sub(r"[+(). -]", "", value)
+        if not re.fullmatch(r"1?\d{10}", digits):
+            raise ValueError("Expected a US phone number")
+        numbers.add(digits[-10:])
+    if numbers:
+        variants = [rf"(?:\({n[:3]}\)|{n[:3]})[ .-]?{n[3:6]}[ .-]?{n[6:]}"
+                    for n in sorted(numbers)]
+        rules.append(re.compile(r"(?<![\w$])(?:\+?1[ .-]?)?(?:" +
+                                "|".join(variants) + r")(?!\w)"))
+    return rules
+
+
 def patterns(config):
-    if config.keys() - {"person", "phrases", "addresses", "identifiers"}:
+    if config.keys() - {"person", "phrases", "addresses", "identifiers", "account_numbers", "phones", "birth_dates"}:
         raise ValueError("Unknown rules key")
-    for key in ("identifiers", "addresses"):
+    for key in ("identifiers", "addresses", "account_numbers", "phones", "birth_dates"):
         values = config.get(key, [])
         if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
             raise ValueError("Expected a list of strings")
@@ -36,7 +67,7 @@ def patterns(config):
 
     add(config.get("phrases", []))
     for person in config.get("person", []):
-        if person.keys() - {"first","last","middle","aliases","initials","standalone"}:
+        if person.keys() - {"first","last","middle","aliases","initials","standalone","split_fields"}:
             raise ValueError("Unknown person key")
         first, last = person["first"].strip(), person["last"].strip()
         middle = person.get("middle", "").strip()
@@ -52,6 +83,19 @@ def patterns(config):
         add(person.get("aliases", []))
         if person.get("standalone"):
             add([first, last])
+        elif person.get("split_fields", True):
+            # Separate fields must occupy entire lines, never words in prose.
+            for value in (first, last):
+                rules.append(r"^ *" + re.escape(value) + r" *$")
+    for value in config.get("birth_dates", []):
+        dob = date.fromisoformat(value)
+        month, day = f"0?{dob.month}", f"0?{dob.day}"
+        rules.append(rf"(?:{month}[/.-]{day}[/.-](?:{dob.year}|{dob.year%100:02d})|{dob.isoformat()})")
+    for value in config.get("account_numbers", []):
+        compact = re.sub(r"[ -]", "", value)
+        if not re.fullmatch(r"[a-zA-Z0-9]{4,}", compact):
+            raise ValueError("Expected at least four account characters")
+        rules.append(r"[ -]?".join(compact))
     for address in config.get("addresses", []):
         parts = []
         for word in address.replace(",", " ").split():
@@ -112,12 +156,17 @@ def amounts(page):
     return Counter(re.findall(r"\$\s*[\d,]+(?:\.\d{2})?", page.get_text()))
 
 
-def run(source, output, rules, preview=False):
+def run(source, output, config, preview=False, overwrite=False):
+    if source.resolve() == output.resolve() or (output.exists() and source.samefile(output)):
+        raise ValueError("Output cannot replace the source")
+    if output.exists() and not overwrite:
+        raise FileExistsError(f"{output} exists. Use --overwrite to replace it.")
     pdf.TOOLS.set_small_glyph_heights(True)
     with pdf.open(source) as doc, pdf.open() as clean:
         if doc.needs_pass:
             raise ValueError("Encrypted input")
         doc.bake(annots=False, widgets=True)
+        rules = document_rules(doc, config)
         expected = []
         for page in doc:
             if not page.get_text().strip():
@@ -143,21 +192,48 @@ def run(source, output, rules, preview=False):
                 for page, before in zip(check, expected, strict=True):
                     if locate(page, rules) or before != amounts(page):
                         raise ValueError(f"Remaining match or changed dollar amount on page {page.number+1}")
-    with output.open("xb") as f:
-        f.write(data)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=output.parent, delete=False) as f:
+        temp = Path(f.name)
+        try:
+            f.write(data)
+            f.close()
+            if overwrite:
+                temp.replace(output)
+            else:
+                output.hardlink_to(temp)
+        finally:
+            temp.unlink(missing_ok=True)
+    print("Saved", output)
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["preview", "apply"])
     parser.add_argument("source", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("legacy_output", nargs="?", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("-o", "--output", type=Path, help="Default: output/<name> or output/preview/<name>")
+    parser.add_argument("--overwrite", action="store_true", help="Replace existing output")
     parser.add_argument("--rules", type=Path)
     parser.add_argument("--terms", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.output and args.legacy_output:
+        parser.error("Specify output only once")
+    directory = Path("output/preview" if args.mode == "preview" else "output")
+    output = args.output or args.legacy_output or directory / args.source.name
+    for path in (args.rules, args.terms):
+        if path and path.resolve() == output.resolve():
+            parser.error("Output cannot replace rules or terms")
     config = tomllib.loads(args.rules.read_text("utf8")) if args.rules else {}
     if args.terms:
         config.setdefault("phrases", []).extend(
             s.strip() for s in args.terms.read_text("utf8").splitlines()
             if s.strip() and not s.lstrip().startswith("#"))
-    run(args.source, args.output, patterns(config), args.mode=="preview")
+    try:
+        run(args.source, output, config, args.mode == "preview", args.overwrite)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()
