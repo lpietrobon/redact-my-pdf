@@ -4,20 +4,18 @@ phrases = ["Private Client Services"]
 # Use separate entries when the street, city and ZIP appear in different fields.
 # Avoid "IL" or "Illinois" alone. They also match unrelated state tax text.
 # Add "IL 62701" to cover the state when printed next to this ZIP.
-addresses = ["123 Maple Street", "Springfield", "62701", "IL 62701"]
+addresses = ["123 Maple Street", "Apt. 123", "Springfield", "62701", "IL 62701"]
 
-identifiers = ["123-45-6789"]
 # Use strings to keep leading zeros. Include the entire account, not its last four.
-account_numbers = ["001234567890", "AB-123456"]
+identifiers = ["123-45-6789", "001234567890", "AB-123456"]
 # Add a phone here if it only appears as digits or is toll-free.
 phones = ["415-555-0123"]
-# ISO input also finds US numeric dates without a DOB label.
-birth_dates = ["1985-03-07"]
 
 [[person]]
 first = "Samantha"
 middle = "Jane"
 last = "Mercer"
+dob = "1985-03-07"
 aliases = ["Sam Mercer", "SJM"]
 initials = true
 # Match a first or last name on a line by itself, including separate fields.

@@ -55,3 +55,27 @@ name = "Identifiers | masked suffix is also a wage amount"
 rules = {identifiers = ["123-45-6789"]}
 pages = ["***-**-6789\n123456789\n$6789.00"]
 expected = ["$6789.00"]
+
+[[case]]
+name = "DOB | each person can specify an ISO date"
+rules = {person = [{first="Alex", last="Test", dob="1985-03-07"}, {first="Jo", last="Example", dob=1990-12-14}]}
+pages = ["03/07/1985\n12/14/90\n1985-03-07\n03/08/1985"]
+expected = ["03/08/1985"]
+
+[[case]]
+name = "Units | optional punctuation and unabbreviated apartment"
+rules = {addresses = ["Apt. 123"]}
+pages = ["Apt 123\nApt. 123\nApartment 123\nApt 1234\n123"]
+expected = ["Apt 1234 123"]
+
+[[case]]
+name = "Streets | omit suffix without matching different streets"
+rules = {addresses = ["123 Some Ave"]}
+pages = ["123 Some Ave\n123 Some Avenue\n123 Some\n123 Some, Town\n123 Some Road\n123 Something"]
+expected = [", Town 123 Some Road 123 Something"]
+
+[[case]]
+name = "Identifiers | account numbers with letters and leading zeros"
+rules = {identifiers = ["AB-123456", "001234567890"]}
+pages = ["AB123456\nAB.123456\n0012 3456 7890\nAB123457"]
+expected = ["AB123457"]

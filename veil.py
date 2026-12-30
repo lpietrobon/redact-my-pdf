@@ -66,13 +66,16 @@ def patterns(config):
             rules.append(re.escape(" ".join(value.split())))
 
     add(config.get("phrases", []))
+    dates = list(config.get("birth_dates", []))  # Legacy top-level dates
     for person in config.get("person", []):
-        if person.keys() - {"first","last","middle","aliases","initials","standalone","split_fields"}:
+        if person.keys() - {"first","last","middle","aliases","initials","standalone","split_fields","dob"}:
             raise ValueError("Unknown person key")
         first, last = person["first"].strip(), person["last"].strip()
         middle = person.get("middle", "").strip()
         if not first or not last:
             raise ValueError("Missing name")
+        if "dob" in person:
+            dates.append(person["dob"])
         names = [first]
         if middle:
             names += [first+" "+m for m in (middle, middle[0], middle[0]+".")]
@@ -87,29 +90,34 @@ def patterns(config):
             # Separate fields must occupy entire lines, never words in prose.
             for value in (first, last):
                 rules.append(r"^ *" + re.escape(value) + r" *$")
-    for value in config.get("birth_dates", []):
-        dob = date.fromisoformat(value)
+    for value in dates:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(value)):
+            raise ValueError("Use YYYY-MM-DD for dob")
+        dob = date.fromisoformat(str(value))
         month, day = f"0?{dob.month}", f"0?{dob.day}"
         rules.append(rf"(?:{month}[/.-]{day}[/.-](?:{dob.year}|{dob.year%100:02d})|{dob.isoformat()})")
-    for value in config.get("account_numbers", []):
-        compact = re.sub(r"[ -]", "", value)
+    # Keep account_numbers as a compatibility alias.
+    for value in config.get("identifiers", []) + config.get("account_numbers", []):
+        compact = re.sub(r"[ .-]", "", value)
         if not re.fullmatch(r"[a-zA-Z0-9]{4,}", compact):
-            raise ValueError("Expected at least four account characters")
-        rules.append(r"[ -]?".join(compact))
+            raise ValueError("Expected at least four identifier characters")
+        rules.append(r"[ .-]?".join(compact))
     for address in config.get("addresses", []):
         parts = []
-        for word in address.replace(",", " ").split():
+        words = address.replace(",", " ").split()
+        for word in words:
             forms = next((s.split(":") for s in STREETS
                           if word.lower().rstrip(".") in s.split(":")), None)
             parts.append("(?:"+"|".join(forms)+r")\.?" if forms else re.escape(word))
         if not parts:
             raise ValueError("Empty address")
-        rules.append(r",? ".join(parts))
-    for value in config.get("identifiers", []):
-        digits = re.sub(r"[ .-]", "", value)
-        if not digits.isdigit() or len(digits)<4:
-            raise ValueError("Use at least four digits")
-        rules.append(r"[ .-]?".join(digits))
+        # Only shorten numbered streets, never a unit or an isolated suffix.
+        if (len(words) >= 3 and words[0].isdigit() and forms
+                and forms[0] != "apartment"):
+            base = r",? ".join(parts[:-1])
+            rules.append(base + r"(?:,? " + parts[-1] + r"|(?= *($|,)))")
+        else:
+            rules.append(r",? ".join(parts))
     return [re.compile(r"(?<!\w)(?:"+r+ r")(?!\w)", re.I) for r in rules]
 
 
