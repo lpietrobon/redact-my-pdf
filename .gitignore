@@ -227,7 +227,7 @@ __marimo__/
 *.toml
 !example.toml
 *.txt
-!requirements.txt
+!pyproject.toml
 __pycache__/
 .venv/
 !regression_cases.toml

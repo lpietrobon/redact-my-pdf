@@ -7,7 +7,7 @@ Find and remove sensitive information from PDFs with selectable text. Processing
 
 ## Quick start
 
-Use [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.11 or newer. Run these commands from the repository root. `uv run` handles dependencies automatically.
+Use [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.11 or newer. Run these commands from the repository root. `uv run` installs the locked dependencies automatically. Check the CLI with `uv run redact --help`.
 
 ### 1. Prepare your rules
 
@@ -20,7 +20,7 @@ Replace the sample values in `personal.toml` with your own. To use only the buil
 ### 2. Preview the matches
 
 ```sh
-uv run --with-requirements requirements.txt python veil.py preview input.pdf --rules personal.toml
+uv run redact preview input.pdf --rules personal.toml
 ```
 
 Open `output/preview/input.pdf` and check the outlined regions for missed names, exposed digits, and amounts marked by mistake. If you change the rules, generate another preview. Use `--overwrite` to refresh an existing preview.
@@ -28,7 +28,7 @@ Open `output/preview/input.pdf` and check the outlined regions for missed names,
 ### 3. Apply the redactions
 
 ```sh
-uv run --with-requirements requirements.txt python veil.py apply input.pdf --rules personal.toml
+uv run redact apply input.pdf --rules personal.toml
 ```
 
 Use the **original PDF** and the same rules you reviewed. `apply` recalculates matches and ignores edits to the preview. Check both the rendered pages and the text you can extract from `output/input.pdf`.
@@ -43,8 +43,18 @@ Use the **original PDF** and the same rules you reviewed. `apply` recalculates m
 Paths are relative to your working directory. Missing directories are created automatically. Use `-o` or `--output` to choose a path. The original positional output argument still works. Existing files require `--overwrite`, and the source is protected.
 
 ```sh
-uv run --with-requirements requirements.txt python veil.py apply input.pdf -o clean.pdf --rules personal.toml --overwrite
+uv run redact apply input.pdf -o clean.pdf --rules personal.toml --overwrite
 ```
+
+### Preview a folder
+
+```sh
+for file in ./input/*.pdf; do
+  uv run redact preview "$file" --rules personal.toml --overwrite
+done
+```
+
+After reviewing the previews, change `preview` to `apply` to redact the originals into `output/`. Each file is scanned independently.
 
 ## Customize matching
 
@@ -115,7 +125,7 @@ Client reference AZ-204
 The regression tests generate synthetic PDFs locally.
 
 ```sh
-uv run --with-requirements requirements.txt python -m unittest -v
+uv run --locked python -m unittest -v
 ```
 
 ### Add a regression case
