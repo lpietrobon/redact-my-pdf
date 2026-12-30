@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local documents and personal rules
+*.pdf
+*.toml
+!example.toml
+*.txt
+!requirements.txt
+__pycache__/
+.venv/

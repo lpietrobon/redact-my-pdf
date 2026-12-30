@@ -1,0 +1,11 @@
+phrases = ["Private Client Services"]
+addresses = ["123 Maple Street"]
+identifiers = ["123-45-6789"]
+
+[[person]]
+first = "Samantha"
+middle = "Jane"
+last = "Mercer"
+aliases = ["Sam Mercer", "SJM"]
+initials = true
+standalone = false
