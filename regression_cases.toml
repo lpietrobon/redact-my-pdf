@@ -1,0 +1,57 @@
+# Synthetic data only. Each string is one page. Compare visible words after apply.
+[[case]]
+name = "Phones | learn from a later page without swallowing unrelated numbers"
+pages = ["1232344567\n1232344568", "123-234-4567\n1-123-234-4567"]
+expected = ["1232344568", ""]
+
+[[case]]
+name = "Phones | keep public toll-free numbers including the country code"
+pages = ["1-800-829-4477\n800-829-4477\n18008294477\n(888) 555-0123"]
+expected = ["1-800-829-4477\n800-829-4477\n18008294477\n(888) 555-0123"]
+
+[[case]]
+name = "Phones | explicit rules override toll-free and unknown digits"
+rules = {phones = ["8008294477", "415-555-0123"]}
+pages = ["1-800-829-4477\n4155550123\n4155550124"]
+expected = ["4155550124"]
+
+[[case]]
+name = "Accounts | preserve leading zeros and match separators"
+rules = {account_numbers = ["001234567890", "AB-123456"]}
+pages = ["0012 3456 7890\nAB123456\n$7890.00"]
+expected = ["$7890.00"]
+
+[[case]]
+name = "Addresses | avoid statewide overmatching"
+rules = {addresses = ["123 Maple Street", "Springfield", "IL 62701", "62701"]}
+pages = ["123 Maple St.\nSpringfield\nIL 62701\nIL tax\n62701"]
+expected = ["IL tax"]
+
+[[case]]
+name = "DOB | distinguish labeled dates from deadlines"
+pages = ["DOB: 04/10/1975\nDate of birth 03-07-1985\nDue 04/15/2026"]
+expected = ["Due 04/15/2026"]
+
+[[case]]
+name = "DOB | explicitly listed date on another line"
+rules = {birth_dates = ["1985-03-07"]}
+pages = ["Born\n3/7/85\n1985-03-07\n03.07.1985\n03/08/1985"]
+expected = ["Born 03/08/1985"]
+
+[[case]]
+name = "Names | separate lines, aliases and initials without broad surname matching"
+rules = {person = [{first="Samantha", last="Mercer", aliases=["Sam Mercer"]}]}
+pages = ["Samantha\nMercer\nS. Mercer\nSam Mercer\nMercer County"]
+expected = ["Mercer County"]
+
+[[case]]
+name = "Names | opt out of matching isolated common words"
+rules = {person = [{first="May", last="Day", split_fields=false}]}
+pages = ["May\nDay\nMay Day"]
+expected = ["May Day"]
+
+[[case]]
+name = "Identifiers | masked suffix is also a wage amount"
+rules = {identifiers = ["123-45-6789"]}
+pages = ["***-**-6789\n123456789\n$6789.00"]
+expected = ["$6789.00"]

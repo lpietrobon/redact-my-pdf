@@ -230,3 +230,4 @@ __marimo__/
 !requirements.txt
 __pycache__/
 .venv/
+!regression_cases.toml

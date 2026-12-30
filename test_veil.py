@@ -51,21 +51,6 @@ class TestVeil(unittest.TestCase):
         with pdf.open(self.out) as doc:
             return [page.get_text().split() for page in doc]
 
-    def test_phone_discovery_across_pages(self):
-        result = self.extract(["1232344567\n1232344568\n1-800-829-4477",
-                               "123-234-4567\n+1 (123) 234-4567\n(888) 555-0123"])
-        self.assertEqual(result, [["1232344568","1-800-829-4477"],["(888)","555-0123"]])
-
-    def test_explicit_phone(self):
-        self.assertEqual(self.extract(["4155550123\n1-800-829-4477"],
-                         {"phones":["415-555-0123","8008294477"]}), [[]])
-
-    def test_dates_accounts_addresses(self):
-        result = self.extract(["DOB: 04/10/1975\n3/7/85\n1985-03-07\n04/15/2026\n"
-                               "0012 3456 7890\nAB123456\nSpringfield\nIL 62701\nIL tax"],
-                              self.rules)
-        self.assertEqual(result, [["04/15/2026", "IL", "tax"]])
-
     def test_split_widgets(self):
         src = self.src.with_name("form.pdf")
         with pdf.open() as doc:
@@ -96,3 +81,12 @@ class TestVeil(unittest.TestCase):
             self.assertTrue(Path("custom.pdf").exists())
             with self.assertRaises(ValueError):
                 run(self.src,self.src,{},overwrite=True)
+
+    def test_regression_cases(self):
+        cases = tomllib.loads(Path("regression_cases.toml").read_text())["case"]
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                self.out.unlink(missing_ok=True)
+                actual = self.extract(case["pages"], case.get("rules"))
+                self.assertEqual(actual, [s.split() for s in case["expected"]])

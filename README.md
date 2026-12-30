@@ -119,3 +119,17 @@ The regression tests generate synthetic PDFs locally.
 ```sh
 uv run --with-requirements requirements.txt python -m unittest -v
 ```
+
+### Add a regression case
+
+[regression_cases.toml](regression_cases.toml) records matching exceptions as executable examples. For each bug, add a named case with **synthetic values only**. Each string in `pages` represents one PDF page. The corresponding string in `expected` lists all words that should remain after redaction. Include a nearby value that must survive. The test compares extracted words in order, ignoring whitespace.
+
+```toml
+[[case]]
+name = "Accounts | keep a similar reference"
+rules = {account_numbers = ["0000123456"]}
+pages = ["0000123456\n0000123457"]
+expected = ["0000123457"]
+```
+
+Run the test command above before and after the fix. Use [test_veil.py](test_veil.py) for positioned digits, interactive widgets, metadata and CLI behavior. Never commit a real return or personal rules.
