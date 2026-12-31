@@ -237,3 +237,16 @@ values = ["123 Maple St"]
             src[0].insert_text((50,100), "$14")
             with self.assertRaisesRegex(ValueError, "Dollar amount check failed"):
                 verify_page(dst[0], amounts(src[0]), [], {}, [])
+
+    def test_amount_geometry_independent_of_redaction_settings(self):
+        from veil import amounts
+        with pdf.open() as doc:
+            page = doc.new_page()
+            origin = pdf.Point(60, 240)
+            page.insert_text(origin, "$14", fontsize=10,
+                             morph=(origin, pdf.Matrix(.9, 0, 0, 16, 0, 0)))
+            page.insert_text((60, 410), "$14")
+            for small in (False, True):
+                pdf.TOOLS.set_small_glyph_heights(small)
+                self.assertEqual(len(amounts(page)["14"]), 1)
+                self.assertEqual(pdf.TOOLS.set_small_glyph_heights(), small)

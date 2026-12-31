@@ -226,7 +226,14 @@ def amounts(page):
     found = defaultdict(list)
     pending = None
     flags = pdf.TEXTFLAGS_RAWDICT & ~pdf.TEXT_PRESERVE_IMAGES
-    for block in page.get_text("rawdict", flags=flags)["blocks"]:
+    # Tight redaction boxes hide the extreme font heights we need to detect here.
+    small = pdf.TOOLS.set_small_glyph_heights()
+    try:
+        pdf.TOOLS.set_small_glyph_heights(False)
+        blocks = page.get_text("rawdict", flags=flags)["blocks"]
+    finally:
+        pdf.TOOLS.set_small_glyph_heights(small)
+    for block in blocks:
         for line in block.get("lines", []):
             chars = [c for span in line["spans"] for c in span["chars"]]
             text = "".join(c["c"] for c in chars)
@@ -237,7 +244,8 @@ def amounts(page):
                 first = chars[len(text) - len(text.lstrip())]
                 x, y = first["origin"]
                 sx, sy = pending["origin"]
-                height = pdf.Rect(pending["bbox"]).height
+                symbol = pdf.Rect(pending["bbox"])
+                height = min(symbol.height, 3 * symbol.width)
                 if x > sx and abs(y - sy) <= 0.4 * height:
                     chars.insert(0, pending)
                     text = "$" + text
@@ -248,7 +256,7 @@ def amounts(page):
                 box = start | end
                 # Some tax-form fonts decode prose as "$14" in a 15 × 160 pt box.
                 # Ignore those implausibly tall horizontal matches only for amount checks.
-                if line["dir"][1] == 0 and box.height > 3 * box.width:
+                if abs(line["dir"][1]) < 0.01 and box.height > 3 * box.width:
                     continue
                 found[match[1]].append(box)
             if text.rstrip().endswith("$"):
@@ -290,7 +298,8 @@ def verify_page(page, before, rules, tokens, label_boxes):
         issues.append(f"Dollar amount check failed ({removed.total()} missing, "
                       f"{added.total()} new in extracted text)")
         for kind, box in candidates[:5]:
-            issues.append(f"{kind} amount candidate at {position(page, box)}")
+            issues.append(f"{kind} amount candidate at {position(page, box)} "
+                          f"({box.width:.1f} x {box.height:.1f} pt)")
     if issues:
         raise ValueError(f"PDF page {page.number+1}: " + " | ".join(issues) +
                          ". Output was not written.")
