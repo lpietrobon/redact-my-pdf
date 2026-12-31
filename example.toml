@@ -7,11 +7,13 @@ phrases = ["Private Client Services"]
 addresses = ["123 Maple Street", "Apt. 123", "Springfield", "62701", "IL 62701"]
 
 # Use strings to keep leading zeros. Include the entire account, not its last four.
-identifiers = ["123-45-6789", "001234567890", "AB-123456"]
+identifiers = ["001234567890", "AB-123456"]
 # Add a phone here if it only appears as digits or is toll-free.
 phones = ["415-555-0123"]
 
 [[person]]
+pseudonym = "Alpha"
+ssn = "123-45-6789"
 first = "Samantha"
 middle = "Jane"
 last = "Mercer"
@@ -22,3 +24,9 @@ initials = true
 split_fields = true
 # Enable to also match individual names inside sentences or after labels.
 standalone = false
+
+
+# Optional shared or custom mapping. List the exact variants to replace.
+# [[replacement]]
+# label = "Home"
+# values = ["123 Maple St", "123 Maple Street"]

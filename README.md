@@ -3,7 +3,7 @@
 Find and remove sensitive information from PDFs with selectable text. Processing runs locally. Built-in rules cover common US tax and contact details. Add personal rules for names, addresses, and identifiers.
 
 > [!WARNING]
-> **The preview still contains the original data.** Keep it private along with the source PDF and your rules. Review every page of the final PDF before sharing.
+> **Keep previews private. Blackout previews retain original data.** Keep it private along with the source PDF and your rules. Review every page of the final PDF before sharing.
 
 ## Quick start
 
@@ -20,7 +20,7 @@ Replace the sample values in `personal.toml` with your own. To use only the buil
 ### 2. Preview the matches
 
 ```sh
-uv run redact preview input.pdf --rules personal.toml
+uv run redact blackout --preview input.pdf --rules personal.toml
 ```
 
 Open `output/preview/input.pdf` and check the outlined regions for missed names, exposed digits, and amounts marked by mistake. If you change the rules, generate another preview. Use `--overwrite` to refresh an existing preview.
@@ -28,33 +28,63 @@ Open `output/preview/input.pdf` and check the outlined regions for missed names,
 ### 3. Apply the redactions
 
 ```sh
-uv run redact apply input.pdf --rules personal.toml
+uv run redact blackout input.pdf --rules personal.toml
 ```
 
-Use the **original PDF** and the same rules you reviewed. `apply` recalculates matches and ignores edits to the preview. Check both the rendered pages and the text you can extract from `output/input.pdf`.
+Use the **original PDF** and the same rules you reviewed. Each command recalculates matches and ignores edits to the preview. Check both the rendered pages and the text you can extract from `output/input.pdf`.
+
+### Replace personal details with selectable labels
+
+```sh
+uv run redact pseudonymize input.pdf --rules personal.toml --preview
+uv run redact pseudonymize input.pdf --rules personal.toml
+```
+
+Set a unique `pseudonym` on every person. Choose short, unrelated names starting with a letter. Keep the same file across runs. Preview draws red outlines around the proposed replacements. The final PDF omits those outlines.
+
+| Match | Example replacement |
+| --- | --- |
+| Full name, alias or initial plus surname | `Alpha-FullName` |
+| Individual name fields | `Alpha-First`, `Alpha-Middle`, `Alpha-Last` |
+| Configured birth date or SSN | `Alpha-DOB`, `Alpha-SSN` |
+| Surname matching multiple people | `Shared-Last` |
+
+Shared labels indicate ambiguity and do not identify a unique household. Use the following optional section for exact phrases, including shared accounts or addresses.
+
+```toml
+[[replacement]]
+label = "Home"
+values = ["123 Maple St", "123 Maple Street"]
+```
+
+Unmapped matches remain blacked out. Labels that cannot fit are blacked out with a warning. Check the preview for missed matches and verify the text in your downstream reader. Inserted text can appear later in extraction order than its visual position. Consistent tokens allow linking across documents. Treat pseudonymized files as sensitive.
+
+**CLI migration** — Replace the old `preview` command with `blackout --preview` and `apply` with `blackout`.
 
 ### Output options
 
 | Mode | Default for `docs/input.pdf` |
 | --- | --- |
-| `preview` | `./output/preview/input.pdf` (sensitive) |
-| `apply` | `./output/input.pdf` |
+| `blackout --preview` | `./output/preview/input.pdf` (sensitive) |
+| `blackout` | `./output/input.pdf` |
+| `pseudonymize --preview` | `./output/preview/pseudonymize/input.pdf` |
+| `pseudonymize` | `./output/pseudonymize/input.pdf` |
 
 Paths are relative to your working directory. Missing directories are created automatically. Use `-o` or `--output` to choose a path. The original positional output argument still works. Existing files require `--overwrite`, and the source is protected.
 
 ```sh
-uv run redact apply input.pdf -o clean.pdf --rules personal.toml --overwrite
+uv run redact blackout input.pdf -o clean.pdf --rules personal.toml --overwrite
 ```
 
 ### Preview a folder
 
 ```sh
 for file in ./input/*.pdf; do
-  uv run redact preview "$file" --rules personal.toml --overwrite
+  uv run redact blackout --preview "$file" --rules personal.toml --overwrite
 done
 ```
 
-After reviewing the previews, change `preview` to `apply` to redact the originals into `output/`. Each file is scanned independently.
+After reviewing the previews, remove `--preview` to redact the originals into `output/`. Each file is scanned independently.
 
 ## Customize matching
 
@@ -69,10 +99,12 @@ phrases = ["Private Client Services"]
 
 addresses = ["123 Maple Street", "Apt. 123", "Springfield", "62701", "IL 62701"]
 
-identifiers = ["123-45-6789", "001234567890", "AB-123456"]
+identifiers = ["001234567890", "AB-123456"]
 phones = ["415-555-0123"]
 
 [[person]]
+pseudonym = "Alpha"
+ssn = "123-45-6789"
 first = "Samantha"
 middle = "Jane"
 last = "Mercer"

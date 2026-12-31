@@ -2,7 +2,7 @@
 import argparse
 from datetime import date
 from tempfile import NamedTemporaryFile
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 import re
 import tomllib
@@ -26,8 +26,12 @@ PHONE = re.compile(
 TOLL_FREE = {"800", "833", "844", "855", "866", "877", "888"}
 
 
-def document_rules(doc, config):
-    rules = patterns(config)
+def bounded(pattern):
+    return rf"(?<!\w)(?:{pattern})(?!\w)"
+
+
+def document_rules(doc, config, labels):
+    rules = patterns(config, labels)
     numbers = set()
     for page in doc:
         for match in PHONE.finditer(page.get_text()):
@@ -48,8 +52,8 @@ def document_rules(doc, config):
     return rules
 
 
-def patterns(config):
-    if config.keys() - {"person", "phrases", "addresses", "identifiers", "account_numbers", "phones", "birth_dates"}:
+def patterns(config, labels):
+    if config.keys() - {"person", "replacement", "phrases", "addresses", "identifiers", "account_numbers", "phones", "birth_dates"}:
         raise ValueError("Unknown rules key")
     for key in ("identifiers", "addresses", "account_numbers", "phones", "birth_dates"):
         values = config.get(key, [])
@@ -57,45 +61,61 @@ def patterns(config):
             raise ValueError("Expected a list of strings")
     rules = AUTO.copy()
 
-    def add(values):
+    def tagged(pattern, label):
+        rules.append(pattern)
+        if label:
+            labels[bounded(pattern)].add(label)
+
+    def add(values, label=None):
         if not isinstance(values, list):
             raise ValueError("Expected a list")
         for value in values:
             if not isinstance(value, str) or not value.strip():
                 raise ValueError("Expected nonempty strings")
-            rules.append(re.escape(" ".join(value.split())))
+            tagged(re.escape(" ".join(value.split())), label)
 
     add(config.get("phrases", []))
-    dates = list(config.get("birth_dates", []))  # Legacy top-level dates
+    dates = [(v, None) for v in config.get("birth_dates", [])]  # Legacy top-level dates
     for person in config.get("person", []):
-        if person.keys() - {"first","last","middle","aliases","initials","standalone","split_fields","dob"}:
+        if person.keys() - {"first","last","middle","aliases","initials","standalone","split_fields","dob","pseudonym","ssn"}:
             raise ValueError("Unknown person key")
         first, last = person["first"].strip(), person["last"].strip()
         middle = person.get("middle", "").strip()
         if not first or not last:
             raise ValueError("Missing name")
+        prefix = person.get("pseudonym", "Unknown")
         if "dob" in person:
-            dates.append(person["dob"])
+            dates.append((person["dob"], prefix+"-DOB"))
+        if "ssn" in person:
+            digits = re.sub(r"[ .-]", "", str(person["ssn"]))
+            if not re.fullmatch(r"[0-9]{9}", digits):
+                raise ValueError("Expected a nine-digit SSN")
+            tagged(r"[ .-]?".join(digits), prefix+"-SSN")
         names = [first]
         if middle:
             names += [first+" "+m for m in (middle, middle[0], middle[0]+".")]
         if person.get("initials", True):
             names += [first[0], first[0]+"."]
         for given in names:
-            add([given+" "+last, last+", "+given, last+" "+given])
-        add(person.get("aliases", []))
-        if person.get("standalone"):
-            add([first, last])
-        elif person.get("split_fields", True):
-            # Separate fields must occupy entire lines, never words in prose.
-            for value in (first, last):
-                rules.append(r"^ *" + re.escape(value) + r" *$")
-    for value in dates:
+            add([given+" "+last, last+", "+given, last+" "+given], prefix+"-FullName")
+        add(person.get("aliases", []), prefix+"-FullName")
+        for value, field in [(first, "First"), (last, "Last"), (middle, "Middle")]:
+            if not value:
+                continue
+            if person.get("standalone"):
+                add([value], prefix+"-"+field)
+            elif person.get("split_fields", True):
+                tagged(r"^ *" + re.escape(value) + r" *$", prefix+"-"+field)
+    for entry in config.get("replacement", []):
+        if set(entry) != {"label", "values"}:
+            raise ValueError("Each replacement needs label and values")
+        add(entry["values"], entry["label"])
+    for value, label in dates:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(value)):
             raise ValueError("Use YYYY-MM-DD for dob")
         dob = date.fromisoformat(str(value))
         month, day = f"0?{dob.month}", f"0?{dob.day}"
-        rules.append(rf"(?:{month}[/.-]{day}[/.-](?:{dob.year}|{dob.year%100:02d})|{dob.isoformat()})")
+        tagged(rf"(?:{month}[/.-]{day}[/.-](?:{dob.year}|{dob.year%100:02d})|{dob.isoformat()})", label)
     # Keep account_numbers as a compatibility alias.
     for value in config.get("identifiers", []) + config.get("account_numbers", []):
         compact = re.sub(r"[ .-]", "", value)
@@ -118,10 +138,11 @@ def patterns(config):
             rules.append(base + r"(?:,? " + parts[-1] + r"|(?= *($|,)))")
         else:
             rules.append(r",? ".join(parts))
-    return [re.compile(r"(?<!\w)(?:"+r+ r")(?!\w)", re.I) for r in rules]
+    return [re.compile(bounded(r), re.I) for r in dict.fromkeys(rules)]
 
 
-def locate(page, rules):
+def locate(page, rules, labels=None):
+    labels = labels or {}
     boxes = []
     singles = []
     for block in page.get_text("rawdict", flags=pdf.TEXTFLAGS_RAWDICT & ~pdf.TEXT_PRESERVE_IMAGES)["blocks"]:
@@ -141,7 +162,7 @@ def locate(page, rules):
                     rect = pdf.Rect()
                     for box in coords[m.start():m.end()]:
                         rect |= box
-                    boxes.append(rect)
+                    boxes.append((rect, labels.get(rule.pattern, set())))
     for word in page.get_text("words"):
         if re.fullmatch(r"\d", word[4]):
             singles.append(pdf.Rect(word[:4]))
@@ -149,22 +170,62 @@ def locate(page, rules):
         row = sorted((b for b in singles if abs(b.y0-start.y0)<2 and b.x0>=start.x0),
                      key=lambda b:b.x0)[:9]
         if len(row)==9 and all(0<=b.x0-a.x1<25 for a,b in zip(row,row[1:])):
-            boxes.extend(row)
+            boxes.extend((b, set()) for b in row)
+    # Prefer the complete name to its component words. Ties never
+    # assign an ambiguous value to one of several possible people.
     merged = []
-    for box in boxes:
+    for box, candidates in boxes:
+        hits = [(pdf.Rect(box), candidates)] if candidates else []
         for old in merged[:]:
-            if box.intersects(old):
-                box |= old
+            if box.intersects(old[0]):
+                box |= old[0]
+                hits.extend(old[1])
                 merged.remove(old)
-        merged.append(box)
-    return merged
+        merged.append((box, hits))
+    result = []
+    for box, hits in merged:
+        choices = {label for rect, names in hits for label in names
+                   if not any(rect != other and rect in other for other, _ in hits)}
+        if len(choices) > 1:
+            fields = {name.rsplit("-", 1)[-1] for name in choices}
+            label = "Shared-" + (fields.pop() if len(fields) == 1 else "Value")
+        else:
+            label = next(iter(choices), None)
+        result.append((box, label))
+    return result
+
+
+def validate_labels(config):
+    seen = set()
+    for item, key in ([(p, "pseudonym") for p in config.get("person", [])] +
+                      [(r, "label") for r in config.get("replacement", [])]):
+        name = item.get(key)
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", name):
+            raise ValueError(f"Supply a short ASCII {key} for every entry")
+        if name.lower() in seen or name.lower() in {"shared", "unknown"}:
+            raise ValueError("Duplicate or reserved pseudonym or label")
+        seen.add(name.lower())
+
+
+def write_label(page, rect, label):
+    font = pdf.Font("helv")
+    width = font.text_length(label, fontsize=1)
+    size = min(11, max(6, rect.width / width), rect.height / (font.ascender - font.descender))
+    scale = min(1, rect.width / (width * size))
+    if size < 4 or scale < 0.55:
+        print("Page", page.number+1, "label too small, blacked out instead")
+        return False
+    point = pdf.Point(rect.x0, rect.y0 + size * font.ascender)
+    page.insert_text(point, label, fontsize=size, color=(1, 1, 1),
+                     morph=(point, pdf.Matrix(scale, 1)))
+    return True
 
 
 def amounts(page):
     return Counter(re.findall(r"\$\s*[\d,]+(?:\.\d{2})?", page.get_text()))
 
 
-def run(source, output, config, preview=False, overwrite=False):
+def run(source, output, config, preview=False, overwrite=False, pseudonymize=False):
     if source.resolve() == output.resolve() or (output.exists() and source.samefile(output)):
         raise ValueError("Output cannot replace the source")
     if output.exists() and not overwrite:
@@ -174,7 +235,12 @@ def run(source, output, config, preview=False, overwrite=False):
         if doc.needs_pass:
             raise ValueError("Encrypted input")
         doc.bake(annots=False, widgets=True)
-        rules = document_rules(doc, config)
+        if pseudonymize:
+            validate_labels(config)
+        labels = defaultdict(set)
+        rules = document_rules(doc, config, labels)
+        inserted = []
+        outline_only = preview and not pseudonymize
         expected = []
         for page in doc:
             if not page.get_text().strip():
@@ -182,22 +248,32 @@ def run(source, output, config, preview=False, overwrite=False):
             if page.get_image_info():
                 print("Image content requires visual review on page", page.number+1)
             expected.append(amounts(page))
-            boxes = locate(page, rules)
+            boxes = locate(page, rules, labels if pseudonymize else None)
             print("Page", page.number+1, "regions", len(boxes))
-            for box in boxes:
-                if preview:
+            for box, label in boxes:
+                if outline_only:
                     page.add_rect_annot(box).update()
                 else:
                     page.add_redact_annot(box, fill=(0,0,0))
-            if boxes and not preview:
+            if boxes and not outline_only:
                 page.apply_redactions(images=2, graphics=2)
-        if preview:
+            tokens = Counter()
+            for box, label in boxes:
+                if label and write_label(page, box, label):
+                    tokens[label] += 1
+                if preview and pseudonymize:
+                    page.draw_rect(box, color=(1, 0, 0), width=0.5)
+            inserted.append(tokens)
+        if outline_only:
             data = doc.tobytes()
         else:
             clean.insert_pdf(doc, links=False, annots=False, widgets=False)
             data = clean.tobytes(garbage=4, deflate=True)
             with pdf.open(stream=data, filetype="pdf") as check:
                 for page, before in zip(check, expected, strict=True):
+                    for token, count in inserted[page.number].items():
+                        if page.get_text().count(token) < count:
+                            raise ValueError(f"Missing replacement on page {page.number+1}")
                     if locate(page, rules) or before != amounts(page):
                         raise ValueError(f"Remaining match or changed dollar amount on page {page.number+1}")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -217,17 +293,22 @@ def run(source, output, config, preview=False, overwrite=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["preview", "apply"])
+    parser.add_argument("mode", choices=["blackout", "pseudonymize"])
+    parser.add_argument("--preview", action="store_true", help="Review marked regions in a separate PDF")
     parser.add_argument("source", type=Path)
     parser.add_argument("legacy_output", nargs="?", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("-o", "--output", type=Path, help="Default: output/<name> or output/preview/<name>")
+    parser.add_argument("-o", "--output", type=Path, help="Override the default path under output/")
     parser.add_argument("--overwrite", action="store_true", help="Replace existing output")
     parser.add_argument("--rules", type=Path)
     parser.add_argument("--terms", type=Path)
     args = parser.parse_args(argv)
     if args.output and args.legacy_output:
         parser.error("Specify output only once")
-    directory = Path("output/preview" if args.mode == "preview" else "output")
+    directory = Path("output")
+    if args.preview:
+        directory /= "preview"
+    if args.mode == "pseudonymize":
+        directory /= "pseudonymize"
     output = args.output or args.legacy_output or directory / args.source.name
     for path in (args.rules, args.terms):
         if path and path.resolve() == output.resolve():
@@ -238,7 +319,10 @@ def main(argv=None):
             s.strip() for s in args.terms.read_text("utf8").splitlines()
             if s.strip() and not s.lstrip().startswith("#"))
     try:
-        run(args.source, output, config, args.mode == "preview", args.overwrite)
+        pseudo = args.mode == "pseudonymize"
+        if pseudo and not (config.get("person") or config.get("replacement")):
+            parser.error("Pseudonymization requires --rules with person or replacement entries")
+        run(args.source, output, config, args.preview, args.overwrite, pseudo)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

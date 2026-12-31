@@ -71,13 +71,13 @@ class TestVeil(unittest.TestCase):
     def test_cli(self):
         from contextlib import chdir
         with chdir(self.src.parent):
-            main(["preview","in.pdf"])
-            main(["apply","in.pdf"])
+            main(["blackout","--preview","in.pdf"])
+            main(["blackout","in.pdf"])
             self.assertTrue(Path("output/preview/in.pdf").exists())
             self.assertTrue(Path("output/in.pdf").exists())
-            main(["apply","in.pdf","--overwrite"])
-            main(["apply","in.pdf","-o","custom.pdf"])
-            main(["apply","in.pdf","custom.pdf","--overwrite"])
+            main(["blackout","in.pdf","--overwrite"])
+            main(["blackout","in.pdf","-o","custom.pdf"])
+            main(["blackout","in.pdf","custom.pdf","--overwrite"])
             self.assertTrue(Path("custom.pdf").exists())
             with self.assertRaises(ValueError):
                 run(self.src,self.src,{},overwrite=True)
@@ -90,3 +90,62 @@ class TestVeil(unittest.TestCase):
                 self.out.unlink(missing_ok=True)
                 actual = self.extract(case["pages"], case.get("rules"))
                 self.assertEqual(actual, [s.split() for s in case["expected"]])
+
+    def test_tokens(self):
+        rules = self.src.with_suffix(".toml")
+        rules.write_text("""
+[[person]]
+first = "Samantha"
+last = "Mercer"
+pseudonym = "Alpha"
+ssn = "123-45-6789"
+dob = "1985-03-07"
+aliases = ["Sam Mercer"]
+standalone = true
+
+[[person]]
+first = "Robert"
+last = "Mercer"
+pseudonym = "Bravo"
+standalone = true
+
+[[replacement]]
+label = "Home"
+values = ["123 Maple St"]
+""")
+        source = self.src.with_name("people.pdf")
+        with pdf.open() as doc:
+            for _ in range(2):
+                page = doc.new_page()
+                page.insert_text((30,40), "Samantha Mercer\nSam Mercer\nMercer\nRobert\n"
+                                 "Samantha\nDOB: 03/07/1985\n123456789\n123 Maple St\n"
+                                 "secret@example.org\n$6789.00")
+            doc.save(source)
+        for flags in (["--preview"], []):
+            main(["pseudonymize", str(source), "--rules", str(rules), "-o",
+                  str(self.out), "--overwrite", *flags])
+            with pdf.open(self.out) as doc:
+                for page in doc:
+                    self.assertEqual(page.get_text().split(), ["$6789.00",
+                        "Alpha-FullName","Alpha-FullName","Shared-Last","Bravo-First",
+                        "Alpha-First","Alpha-DOB","Alpha-SSN","Home"])
+        main(["blackout", str(source), "--rules", str(rules), "-o", str(self.out), "--overwrite"])
+        with pdf.open(self.out) as doc:
+            self.assertEqual(doc[0].get_text().split(), ["$6789.00"])
+
+    def test_invalid_mapping(self):
+        for names in [["Alpha", "alpha"], ["Shared"], [""]]:
+            people = [dict(first="Jane", last="Smith", pseudonym=n) for n in names]
+            with self.assertRaises(ValueError):
+                run(self.src,self.out,{"person":people},pseudonymize=True)
+        self.assertFalse(self.out.exists())
+
+    def test_narrow_labels(self):
+        source = self.src.with_name("short.pdf")
+        with pdf.open() as doc:
+            doc.new_page().insert_text((40,50),"Joe\nLi\n$20.00")
+            doc.save(source)
+        person = dict(first="Joe", last="Li", pseudonym="Alpha")
+        run(source,self.out,{"person":[person]},pseudonymize=True)
+        with pdf.open(self.out) as doc:
+            self.assertEqual(doc[0].get_text().split(), ["$20.00","Alpha-First"])
