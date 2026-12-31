@@ -250,3 +250,38 @@ values = ["123 Maple St"]
                 pdf.TOOLS.set_small_glyph_heights(small)
                 self.assertEqual(len(amounts(page)["14"]), 1)
                 self.assertEqual(pdf.TOOLS.set_small_glyph_heights(), small)
+
+    def test_split_ssns(self):
+        src = self.src.with_name("fields.pdf")
+        with pdf.open() as doc:
+            page = doc.new_page()
+            page.insert_text((30, 40), "Form 1040")
+            # Independent form widgets, with a leading zero and no usable label.
+            for i, value in enumerate(["012", "34", "5678"]):
+                x = 425 + i * 43
+                field = pdf.Widget()
+                field.field_type = pdf.PDF_WIDGET_TYPE_TEXT
+                field.field_name = f"field{i}"
+                field.field_value = value
+                field.text_fontsize = 10
+                field.rect = pdf.Rect(x, 60, x+39, 75)
+                page.add_widget(field)
+            page.insert_text((420, 92), "Spouse's social security number", fontsize=9)
+            # Flattened fields can appear out of order in the PDF stream.
+            for y, values in [(105, ["987","65","4321"]), (170, ["012","34","5679"]),
+                              (205, ["987","65","2024"])]:
+                for i in (2,0,1):
+                    page.insert_text((425+43*i,y), values[i])
+            page.insert_text((425,240), "$5,678.00")
+            doc.save(src)
+        config = {"person":[dict(first="Jane",last="Smith",pseudonym="Alpha",
+                                 ssn="012-34-5678")]}
+        for pseudo in [False, True]:
+            run(src, self.out, config, pseudonymize=pseudo, overwrite=True)
+            with pdf.open(self.out) as result:
+                page = result[0]
+                self.assertFalse([w for w in page.get_text("words")
+                                  if w[4].isdigit() and 52 < w[1] < 110])
+                self.assertEqual(page.get_text().count("Alpha-SSN"), int(pseudo))
+                self.assertEqual(sorted(w[4] for w in page.get_text("words") if w[1]>140),
+                                 sorted(["012","34","5679","987","65","2024","$5,678.00"]))

@@ -30,8 +30,8 @@ def bounded(pattern):
     return rf"(?<!\w)(?:{pattern})(?!\w)"
 
 
-def document_rules(doc, config, labels):
-    rules = patterns(config, labels)
+def document_rules(doc, config, labels, known):
+    rules = patterns(config, labels, known)
     numbers = set()
     for page in doc:
         for match in PHONE.finditer(page.get_text()):
@@ -52,7 +52,7 @@ def document_rules(doc, config, labels):
     return rules
 
 
-def patterns(config, labels):
+def patterns(config, labels, known):
     if config.keys() - {"person", "replacement", "phrases", "addresses", "identifiers", "account_numbers", "phones", "birth_dates"}:
         raise ValueError("Unknown rules key")
     for key in ("identifiers", "addresses", "account_numbers", "phones", "birth_dates"):
@@ -90,6 +90,7 @@ def patterns(config, labels):
             digits = re.sub(r"[ .-]", "", str(person["ssn"]))
             if not re.fullmatch(r"[0-9]{9}", digits):
                 raise ValueError("Expected a nine-digit SSN")
+            known[digits].add(prefix+"-SSN")
             tagged(r"[ .-]?".join(digits), prefix+"-SSN")
         names = [first]
         if middle:
@@ -121,6 +122,8 @@ def patterns(config, labels):
         compact = re.sub(r"[ .-]", "", value)
         if not re.fullmatch(r"[a-zA-Z0-9]{4,}", compact):
             raise ValueError("Expected at least four identifier characters")
+        if re.fullmatch(r"[0-9]{9}", compact):
+            known.setdefault(compact, set())
         rules.append(r"[ .-]?".join(compact))
     for address in config.get("addresses", []):
         parts = []
@@ -141,7 +144,42 @@ def patterns(config, labels):
     return [re.compile(bounded(r), re.I) for r in dict.fromkeys(rules)]
 
 
-def locate(page, rules, labels=None):
+def split_ssns(page, words, known):
+    """Join adjacent 3-2-4 fields by position, never by PDF stream order."""
+    headings = None
+    for first in words:
+        if not re.fullmatch(r"[0-9]{3}", first[4]):
+            continue
+        # Keep intervening words in the row so we cannot jump across other fields.
+        row = sorted((w for w in words if w[0] >= first[2] and
+                      abs((w[1]+w[3]) - (first[1]+first[3])) <= 6
+                      and w[4] not in {"-", "–"}), key=lambda w: w[0])
+        if len(row) < 2:
+            continue
+        middle, last = row[:2]
+        if not (re.fullmatch(r"[0-9]{2}", middle[4]) and
+                re.fullmatch(r"[0-9]{4}", last[4])):
+            continue
+        if not (middle[0]-first[2] <= 45 and 0 <= last[0]-middle[2] <= 45):
+            continue
+        digits = first[4] + middle[4] + last[4]
+        box = pdf.Rect(first[:4]) | pdf.Rect(middle[:4]) | pdf.Rect(last[:4])
+        if digits not in known:
+            # Tax tables can also have 3, 2 and 4 digit columns. Require a
+            # field heading directly above or a label immediately to the left.
+            if headings is None:
+                headings = [r for term in ("social security number", "SSN")
+                            for r in page.search_for(term)]
+            if not any(
+                (h.x0 < box.x1 and h.x1 > box.x0 and -2 <= box.y0-h.y1 <= 18)
+                or (0 <= box.x0-h.x1 <= 24 and h.y0 < box.y1 and h.y1 > box.y0)
+                for h in headings
+            ):
+                continue
+        yield box, known.get(digits, set())
+
+
+def locate(page, rules, labels=None, known=None):
     labels = labels or {}
     boxes = []
     singles = []
@@ -163,7 +201,10 @@ def locate(page, rules, labels=None):
                     for box in coords[m.start():m.end()]:
                         rect |= box
                     boxes.append((rect, labels.get(rule.pattern, set())))
-    for word in page.get_text("words"):
+    words = page.get_text("words")
+    for rect, owners in split_ssns(page, words, known or {}):
+        boxes.append((rect, owners if labels else set()))
+    for word in words:
         if re.fullmatch(r"\d", word[4]):
             singles.append(pdf.Rect(word[:4]))
     for start in singles:
@@ -270,14 +311,14 @@ def position(page, box):
             f"{100 * center.y / page.rect.height:.0f}% from top")
 
 
-def verify_page(page, before, rules, tokens, label_boxes):
+def verify_page(page, before, rules, tokens, label_boxes, known=None):
     """Report both failures without exposing text, amounts or configured rules."""
     issues = []
     for token, count in tokens.items():
         if page.get_text().count(token) < count:
             issues.append("Missing replacement")
             break
-    remaining = locate(page, rules)
+    remaining = locate(page, rules, known=known)
     for box, _ in remaining[:5]:
         overlap = any(box.intersects(rect) for rect in label_boxes)
         kind = "Remaining match overlapping a replacement" if overlap else "Remaining match"
@@ -318,7 +359,8 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
         if pseudonymize:
             validate_labels(config)
         labels = defaultdict(set)
-        rules = document_rules(doc, config, labels)
+        known = defaultdict(set)
+        rules = document_rules(doc, config, labels, known)
         inserted = []
         outline_only = preview and not pseudonymize
         expected = []
@@ -328,7 +370,7 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
             if page.get_image_info():
                 print("Image content requires visual review on page", page.number+1)
             expected.append(amounts(page))
-            boxes = locate(page, rules, labels if pseudonymize else None)
+            boxes = locate(page, rules, labels if pseudonymize else None, known)
             print("Page", page.number+1, "regions", len(boxes))
             for box, label in boxes:
                 if outline_only:
@@ -353,7 +395,7 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
             data = clean.tobytes(garbage=4, deflate=True)
             with pdf.open(stream=data, filetype="pdf") as check:
                 for page, before in zip(check, expected, strict=True):
-                    verify_page(page, before, rules, *inserted[page.number])
+                    verify_page(page, before, rules, *inserted[page.number], known)
     output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output.parent, delete=False) as f:
         temp = Path(f.name)
