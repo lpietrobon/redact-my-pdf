@@ -175,3 +175,27 @@ values = ["123 Maple St"]
         self.assertNotIn("Remaining match", message)
         self.assertNotIn("6789", message)
         self.assertFalse(self.out.exists())
+
+    def test_unrelated_dollar_and_ssn(self):
+        src = self.src.with_name("separate.pdf")
+        with pdf.open() as doc:
+            page = doc.new_page()
+            page.insert_text((40,50), "$")
+            page.insert_text((300,400), "123-45-6789")
+            doc.save(src)
+        run(src, self.out, {})
+        with pdf.open(self.out) as doc:
+            self.assertEqual(doc[0].get_text().strip(), "$")
+
+    def test_aligned_dollar_and_amount(self):
+        src = self.src.with_name("aligned.pdf")
+        with pdf.open() as doc:
+            page = doc.new_page()
+            page.insert_text((40,50), "$")
+            page.insert_text((300,50), "123.45")
+            doc.save(src)
+        with self.assertRaises(ValueError) as error:
+            run(src, self.out, {"identifiers":["12345"]})
+        self.assertIn("Original amount candidate at", str(error.exception))
+        self.assertNotIn("123", str(error.exception))
+        self.assertFalse(self.out.exists())

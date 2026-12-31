@@ -222,7 +222,39 @@ def write_label(page, rect, label):
 
 
 def amounts(page):
-    return Counter(re.findall(r"\$\s*[\d,]+(?:\.\d{2})?", page.get_text()))
+    """Collect dollar amounts with positions, allowing separate aligned form fields."""
+    found = defaultdict(list)
+    pending = None
+    flags = pdf.TEXTFLAGS_RAWDICT & ~pdf.TEXT_PRESERVE_IMAGES
+    for block in page.get_text("rawdict", flags=flags)["blocks"]:
+        for line in block.get("lines", []):
+            chars = [c for span in line["spans"] for c in span["chars"]]
+            text = "".join(c["c"] for c in chars)
+            if not text.strip():
+                continue
+            if pending:
+                # A PDF line break may separate columns or entirely unrelated rows.
+                first = chars[len(text) - len(text.lstrip())]
+                x, y = first["origin"]
+                sx, sy = pending["origin"]
+                height = pdf.Rect(pending["bbox"]).height
+                if x > sx and abs(y - sy) <= 0.4 * height:
+                    chars.insert(0, pending)
+                    text = "$" + text
+            pending = None
+            for match in re.finditer(r"\$\s*([0-9][0-9,]*(?:\.\d{2})?)", text):
+                start = pdf.Rect(chars[match.start()]["bbox"])
+                end = pdf.Rect(chars[match.end()-1]["bbox"])
+                found[match[1]].append(start | end)
+            if text.rstrip().endswith("$"):
+                pending = chars[len(text.rstrip())-1]
+    return found
+
+
+def position(page, box):
+    center = (box.tl + box.br) / 2 * page.rotation_matrix
+    return (f"{100 * center.x / page.rect.width:.0f}% from left, "
+            f"{100 * center.y / page.rect.height:.0f}% from top")
 
 
 def verify_page(page, before, rules, tokens, label_boxes):
@@ -234,19 +266,22 @@ def verify_page(page, before, rules, tokens, label_boxes):
             break
     remaining = locate(page, rules)
     for box, _ in remaining[:5]:
-        center = (box.tl + box.br) / 2 * page.rotation_matrix
-        x = 100 * center.x / page.rect.width
-        y = 100 * center.y / page.rect.height
         overlap = any(box.intersects(rect) for rect in label_boxes)
         kind = "Remaining match overlapping a replacement" if overlap else "Remaining match"
-        issues.append(f"{kind} at {x:.0f}% from left, {y:.0f}% from top")
+        issues.append(f"{kind} at {position(page, box)}")
     if len(remaining) > 5:
         issues.append(f"{len(remaining)-5} more matching regions")
     after = amounts(page)
-    if before != after:
-        removed = (before - after).total()
-        added = (after - before).total()
-        issues.append(f"Dollar amount check failed ({removed} missing, {added} new in extracted text)")
+    original = Counter({k: len(v) for k, v in before.items()})
+    current = Counter({k: len(v) for k, v in after.items()})
+    if original != current:
+        removed, added = original - current, current - original
+        issues.append(f"Dollar amount check failed ({removed.total()} missing, "
+                      f"{added.total()} new in extracted text)")
+        for kind, diff, locations in (("Original", removed, before), ("Output", added, after)):
+            candidates = [box for key in diff for box in locations[key]]
+            for box in candidates[:5]:
+                issues.append(f"{kind} amount candidate at {position(page, box)}")
     if issues:
         raise ValueError(f"PDF page {page.number+1}: " + " | ".join(issues) +
                          ". Output was not written.")
