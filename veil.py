@@ -10,7 +10,13 @@ import tomllib
 import pymupdf as pdf
 import scan_ocr
 
+# A suffix alone could be wages, a year or an account. Require a mask or SSN label.
+MASK = r"[x*•●✱∗＊]"
+MASK_GAP = r"[ ._–—−-]{0,4}"
+MASKED_SSN = rf"(?:{MASK}{MASK_GAP}){{5}}"
+LABELED_SUFFIX = r"(?:SSN|social security number) *[:#]? *#? *"
 AUTO = [
+    MASKED_SSN + r"\d{4}", LABELED_SUFFIX + r"\d{4}",
     r"\d{3}[-. ]\d{2}[-. ]\d{4}", r"\d{9}", r"\d{2}-\d{7}",
     r"[\w.+-]+@[\w.-]+\.\w+",
     r"(?:account|routing|acct|ip pin) *(?:number|no\.?)? *[:#]? *\d{4,17}",
@@ -76,15 +82,20 @@ def patterns(config, labels, known):
             tagged(re.escape(" ".join(value.split())), label)
 
     add(config.get("phrases", []))
+    addresses = [(v, "Address") for v in config.get("addresses", [])]
     dates = [(v, None) for v in config.get("birth_dates", [])]  # Legacy top-level dates
     for person in config.get("person", []):
-        if person.keys() - {"first","last","middle","aliases","initials","standalone","split_fields","dob","pseudonym","ssn"}:
+        if person.keys() - {"first","last","middle","aliases","initials","standalone","split_fields","dob","pseudonym","ssn","addresses"}:
             raise ValueError("Unknown person key")
         first, last = person["first"].strip(), person["last"].strip()
         middle = person.get("middle", "").strip()
         if not first or not last:
             raise ValueError("Missing name")
         prefix = person.get("pseudonym", "Unknown")
+        personal = person.get("addresses", [])
+        if not isinstance(personal, list) or not all(isinstance(v, str) for v in personal):
+            raise ValueError("Expected a list of address strings")
+        addresses.extend((v, prefix+"-Address") for v in personal)
         if "dob" in person:
             dates.append((person["dob"], prefix+"-DOB"))
         if "ssn" in person:
@@ -92,6 +103,8 @@ def patterns(config, labels, known):
             if not re.fullmatch(r"[0-9]{9}", digits):
                 raise ValueError("Expected a nine-digit SSN")
             known[digits].add(prefix+"-SSN")
+            for pattern in (MASKED_SSN, LABELED_SUFFIX):
+                tagged(pattern + digits[-4:], prefix+"-SSN")
             tagged(r"[ .-]?".join(digits), prefix+"-SSN")
         names = [first]
         if middle:
@@ -126,7 +139,7 @@ def patterns(config, labels, known):
         if re.fullmatch(r"[0-9]{9}", compact):
             known.setdefault(compact, set())
         rules.append(r"[ .-]?".join(compact))
-    for address in config.get("addresses", []):
+    for address, label in addresses:
         parts = []
         words = address.replace(",", " ").split()
         for word in words:
@@ -139,9 +152,9 @@ def patterns(config, labels, known):
         if (len(words) >= 3 and words[0].isdigit() and forms
                 and forms[0] != "apartment"):
             base = r",? ".join(parts[:-1])
-            rules.append(base + r"(?:,? " + parts[-1] + r"|(?= *($|,)))")
+            tagged(base + r"(?:,? " + parts[-1] + r"|(?= *($|,)))", label)
         else:
-            rules.append(r",? ".join(parts))
+            tagged(r",? ".join(parts), label)
     return [re.compile(bounded(r), re.I) for r in dict.fromkeys(rules)]
 
 
@@ -149,7 +162,8 @@ def split_ssns(page, words, known):
     """Join adjacent 3-2-4 fields by position, never by PDF stream order."""
     headings = None
     for first in words:
-        if not re.fullmatch(r"[0-9]{3}", first[4]):
+        masked = re.fullmatch(MASK+"{3}", first[4], re.I)
+        if not masked and not re.fullmatch(r"[0-9]{3}", first[4]):
             continue
         # Keep intervening words in the row so we cannot jump across other fields.
         row = sorted((w for w in words if w[0] >= first[2] and
@@ -158,13 +172,17 @@ def split_ssns(page, words, known):
         if len(row) < 2:
             continue
         middle, last = row[:2]
-        if not (re.fullmatch(r"[0-9]{2}", middle[4]) and
+        if not (re.fullmatch((MASK if masked else "[0-9]")+"{2}", middle[4], re.I) and
                 re.fullmatch(r"[0-9]{4}", last[4])):
             continue
         if not (middle[0]-first[2] <= 45 and 0 <= last[0]-middle[2] <= 45):
             continue
         digits = first[4] + middle[4] + last[4]
         box = pdf.Rect(first[:4]) | pdf.Rect(middle[:4]) | pdf.Rect(last[:4])
+        if masked:
+            yield box, {owner for ssn, owners in known.items()
+                        if ssn.endswith(last[4]) for owner in owners}
+            continue
         if digits not in known:
             # Tax tables can also have 3, 2 and 4 digit columns. Require a
             # field heading directly above or a label immediately to the left.
@@ -231,6 +249,8 @@ def locate(page, rules, labels=None, known=None, scanned=False):
     for box, hits in merged:
         choices = {label for rect, names in hits for label in names
                    if not any(rect != other and rect in other for other, _ in hits)}
+        if len(choices) > 1:
+            choices.discard("Address")  # Prefer specific personal or custom mappings.
         if len(choices) > 1:
             fields = {name.rsplit("-", 1)[-1] for name in choices}
             label = "Shared-" + (fields.pop() if len(fields) == 1 else "Value")
@@ -430,6 +450,7 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
         def detect_scan(scan):
             return locate(scan, rules, labels if pseudonymize else None, known, scanned=True)
 
+        erased = {}
         inserted = []
         outline_only = preview and not pseudonymize
         expected = []
@@ -446,6 +467,7 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
                     page.add_rect_annot(box).update()
             elif index in scanned and boxes:
                 page = scan_ocr.rebuild(doc, index, boxes, detect_scan, expected[-1])
+                erased[index] = [box for box, _ in boxes]
             elif boxes:
                 for box, _ in boxes:
                     page.add_redact_annot(box, fill=(0,0,0))
@@ -466,6 +488,8 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
             data = clean.tobytes(garbage=4, deflate=True)
             with pdf.open(stream=data, filetype="pdf") as check:
                 for page, before in zip(check, expected, strict=True):
+                    if page.number in erased:
+                        scan_ocr.verify_erasure(page, erased[page.number])
                     verify_page(page, before, rules, *inserted[page.number], known, page.number in scanned)
     output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output.parent, delete=False) as f:

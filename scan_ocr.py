@@ -116,3 +116,16 @@ def known_id_boxes(page, known):
         digits = raw.translate(substitutions)
         if digits in known and sum(a != b for a, b in zip(raw, digits)) == 1:
             yield pdf.Rect(word[:4]), known[digits]
+
+
+def verify_erasure(page, boxes):
+    """Inspect the underlying saved image, without any visible overlays."""
+    images = page.get_images()
+    if len(images) != 1 or images[0][1]:
+        raise ValueError(f"Page {page.number+1}: unexpected saved raster or mask")
+    pix = pdf.Pixmap(page.parent, images[0][0])
+    transform = page.rect.torect(pdf.Rect(pix.irect))
+    for box in boxes:
+        region = ((box + (-PAD, -PAD, PAD, PAD)) * transform).irect & pix.irect
+        if region.is_empty or set(pix.color_count(clip=region, colors=True)) != {b"\xff\xff\xff"}:
+            raise ValueError(f"Page {page.number+1}: underlying scan was not fully erased")

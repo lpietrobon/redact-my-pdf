@@ -339,13 +339,13 @@ values = ["123 Maple St"]
             self.skipTest("Requires local Tesseract")
         source = self.src.with_name("mixed.pdf")
         with pdf.open() as drawing, pdf.open() as doc:
-            pg = drawing.new_page(width=420, height=220)
+            pg = drawing.new_page(width=420, height=260)
             for i, line in enumerate(["Sample income statement", "Samantha Mercer",
-                                      "Gross wages $12,345.67", "Reporting year 2025"]):
+                                      "Gross wages $12,345.67", "SSN: ***-**-6789", "123 Maple St."]):
                 pg.insert_text((30,40+40*i), line, fontsize=17)
             pix = pg.get_pixmap(dpi=300)
             doc.new_page().insert_text((50,50), "Native page")
-            scan = doc.new_page(width=420, height=220)
+            scan = doc.new_page(width=420, height=260)
             scan.insert_image(scan.rect, pixmap=pix)
             scan.insert_text((40,80), "StaleHiddenName", render_mode=3)
             doc.new_page(width=200, height=200)
@@ -363,6 +363,10 @@ values = ["123 Maple St"]
                 self.assertNotIn("Samantha", text)
                 self.assertIn("$12,345.67", text)
                 self.assertEqual("Alpha-FullName" in text, pseudo)
+                self.assertEqual("Alpha-SSN" in text, pseudo)
+                self.assertEqual("Address" in text, pseudo)
+                self.assertNotIn("6789", text)
+                self.assertNotIn("Maple", text)
                 images = [x for x in range(1, doc.xref_length())
                           if doc.xref_get_key(x, "Subtype")[1] == "/Image"]
                 self.assertEqual(len(images), 1)
@@ -425,3 +429,37 @@ values = ["123 Maple St"]
             box = page.search_for("$123.45")[0]
             with self.assertRaisesRegex(ValueError, "overlaps a dollar amount"):
                 scan_ocr.rebuild(work, 0, [(box,None)], lambda p: [], {"123.45":[box]})
+
+    def test_masked_and_address_labels(self):
+        src = self.src.with_name("masked.pdf")
+        with pdf.open() as doc:
+            p = doc.new_page()
+            p.insert_text((30,40), "***-**-6789\nSSN: #6789\nXXX-XX_6789\n"
+                          "123 Maple St.\nSpringfield\n$6789.00\n6789")
+            for x,t in [(30,"***"),(60,"**"),(90,"6789")]:
+                p.insert_text((x,190),t)
+            doc.save(src)
+        self.rules["person"][0]["addresses"] = ["123 Maple Street"]
+        for shared in [False, True]:
+            if shared:
+                self.rules["person"].append(dict(first="Jane",last="Smith",
+                    ssn="987-65-6789",pseudonym="Bravo"))
+            run(src,self.out,self.rules,overwrite=True,pseudonymize=True)
+            with pdf.open(self.out) as doc:
+                text = doc[0].get_text()
+                self.assertEqual(text.count("Shared-SSN" if shared else "Alpha-SSN"),4)
+                self.assertIn("Alpha-Address", text)
+                self.assertIn("Address", text.split())
+                self.assertIn("$6789.00", text)
+                self.assertEqual(text.count("6789"),2)
+
+    def test_overlay_does_not_pass_image_verification(self):
+        import scan_ocr
+        with pdf.open() as doc, pdf.open() as source:
+            p = source.new_page(width=300,height=100)
+            p.insert_text((30,50), "Hidden under rectangle")
+            page = doc.new_page(width=300,height=100)
+            page.insert_image(page.rect,pixmap=p.get_pixmap())
+            page.draw_rect(page.rect,fill=(0,0,0))
+            with self.assertRaisesRegex(ValueError, "not fully erased"):
+                scan_ocr.verify_erasure(page,[pdf.Rect(20,30,200,60)])

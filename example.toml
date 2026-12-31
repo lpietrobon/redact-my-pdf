@@ -13,7 +13,10 @@ phones = ["415-555-0123"]
 
 [[person]]
 pseudonym = "Alpha"
+# Keep all nine digits here even for documents with masked SSNs.
 ssn = "123-45-6789"
+# Optional personal addresses use Alpha-Address instead of Address.
+# addresses = ["123 Maple Street", "Apt. 123"]
 first = "Samantha"
 middle = "Jane"
 last = "Mercer"

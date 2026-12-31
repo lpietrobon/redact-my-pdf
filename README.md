@@ -116,7 +116,9 @@ flowchart TD
     K --> O
     O --> P[Assemble new PDF in page order]
     F --> P
-    P --> Q{Remaining matches, missing labels or changed dollar amounts?}
+    P --> V{Erased scan pixels verified?}
+    V -->|No| H
+    V -->|Yes or native| Q{Remaining matches, missing labels or changed dollar amounts?}
     Q -->|Yes| H
     Q -->|No| R[Write verified output]
 ```
@@ -173,6 +175,9 @@ standalone = false
 
 ### Matching tips
 
+- **Masked SSNs** — Keep the full SSN under each person. A five-character mask followed by four digits, or a suffix with an explicit SSN label, can map to `Alpha-SSN`. Shared suffixes get `Shared-SSN`. Unknown masks are blacked out. Never add the bare last four as an identifier.
+- **Address ownership** — Top-level `addresses` produce `Address`. Put an `addresses` list inside a person section for `Alpha-Address`. The same match for multiple people produces `Shared-Address`. Each component is matched separately. Very narrow fields may still be blacked out.
+
 - **IRS Form 8879** — The scanner uses printed labels to cover signature lines and PIN boxes, including signatures in fonts that do not decode as names. It also covers the ERO signature and EFIN/PIN on recognized layouts. Pseudonymization uses role labels such as `Taxpayer-Signature` and `Spouse-PIN` when text is detected. Empty or unreadable fields may be blacked out. Check the preview for every signature, PIN and adjacent date, especially on vendor-specific layouts. Missing or unreadable form headings can prevent detection entirely.
 
 - **Split SSNs on Form 1040** — Enter the complete number as a quoted `ssn` under each `[[person]]`, including any leading zeros. The scanner checks adjacent 3–2–4 groups on the same row against known numbers, even when the field label is unreadable. It also checks nine-digit `identifiers`. Unknown split numbers require a nearby readable SSN or Social Security number label and are blacked out. Never list the three fragments separately. Inspect both taxpayer and spouse fields in the preview.
@@ -193,6 +198,9 @@ Client reference AZ-204
 ```
 
 ## What to verify
+
+Before writing a final PDF, the CLI reopens the serialized output and scans the extracted text again. On rebuilt scans with matches it also extracts the underlying image without overlays and checks that every padded redaction region contains only white pixels. A failed check blocks output. This checks detected regions, not every possible leak. It cannot certify that OCR found all PII or that every native PDF object is free of sensitive data. Blackout previews retain original information.
+
 
 - **Automatic matches.** Check US tax IDs, masked numbers, phone numbers, email addresses, and labeled bank details and birth dates. Other numbers can resemble IDs.
 - **Financial values.** The tool stops if counts of extracted dollar amounts change on a page. Some tax forms decode ordinary text as `$14` in unusually tall boxes. Horizontal matches over three times as tall as they are wide are excluded from this check only. Review unusually compressed figures, unlabeled amounts and table alignment yourself.
