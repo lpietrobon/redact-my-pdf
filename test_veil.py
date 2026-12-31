@@ -201,8 +201,6 @@ values = ["123 Maple St"]
         self.assertFalse(self.out.exists())
 
     def test_extraction_mismatch_without_visual_change(self):
-        from contextlib import redirect_stdout
-        from io import StringIO
         from veil import amounts, verify_page
         with pdf.open() as src, pdf.open() as dst:
             for doc in (src, dst):
@@ -211,11 +209,23 @@ values = ["123 Maple St"]
                 page.set_rotation(90)
             src[0].insert_text((50,100), "$14", render_mode=3)
             dst[0].draw_rect((200,200,260,225), fill=(0,0,0))
-            log = StringIO()
-            with redirect_stdout(log):
-                verify_page(dst[0], amounts(src[0]), [], {}, [], src)
-            self.assertIn("Warning: PDF page 1", log.getvalue())
-            self.assertNotIn("$14", log.getvalue())
+            with self.assertRaisesRegex(ValueError, "Dollar amount check failed"):
+                verify_page(dst[0], amounts(src[0]), [], {}, [])
+
+    def test_distorted_tax_form_amount(self):
+        from veil import amounts
+        pdf.TOOLS.set_small_glyph_heights(True)
+        with pdf.open() as doc:
+            page = doc.new_page()
+            origin = pdf.Point(60, 240)
+            page.insert_text(origin, "$14", fontsize=2800,
+                             morph=(origin, pdf.Matrix(0.0032, 1)))
+            self.assertIn("$14", page.get_text())
+            self.assertFalse(amounts(page))
+            page.insert_text((60,400), "$14")
+            page.insert_text((100,600), "$123,456.78", rotate=90)
+            self.assertEqual(len(amounts(page)["14"]), 1)
+            self.assertEqual(len(amounts(page)["123,456.78"]), 1)
 
     def test_changed_duplicate_amount_on_rotated_page(self):
         from veil import amounts, verify_page
@@ -226,4 +236,4 @@ values = ["123 Maple St"]
                 page.set_rotation(90)
             src[0].insert_text((50,100), "$14")
             with self.assertRaisesRegex(ValueError, "Dollar amount check failed"):
-                verify_page(dst[0], amounts(src[0]), [], {}, [], src)
+                verify_page(dst[0], amounts(src[0]), [], {}, [])
