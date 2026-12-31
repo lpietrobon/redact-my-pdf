@@ -57,8 +57,8 @@ def prepare(doc):
     return scanned
 
 
-def rebuild(doc, index, boxes):
-    """Read the first pass raster, erase pixels, then regenerate the text layer."""
+def rebuild(doc, index, boxes, detect, amounts):
+    """Use subsequent OCR only for detection so untouched text stays stable."""
     page = doc[index]
     images = page.get_images()
     if len(images) != 1:
@@ -66,14 +66,41 @@ def rebuild(doc, index, boxes):
     pix = pdf.Pixmap(doc, images[0][0])
     pix.set_dpi(DPI, DPI)
     transform = page.rect.torect(pdf.Rect(pix.irect))
+    protected = [box for locations in amounts.values() for box in locations]
+
+    def erase(regions):
+        for box, _ in regions:
+            region = ((box + (-PAD, -PAD, PAD, PAD)) * transform).irect & pix.irect
+            if region.is_empty:
+                raise ValueError(f"Page {index+1}: invalid OCR region")
+            for amount in protected:
+                overlap = region & (amount * transform).irect
+                if not overlap.is_empty and set(pix.color_count(clip=overlap, colors=True)) != {b"\xff\xff\xff"}:
+                    raise ValueError(f"Page {index+1}: OCR redaction overlaps a dollar amount "
+                                     f"at {amount.x0:.0f}, {amount.y0:.0f} pt. Review manually.")
+            if not pix.set_rect(region, (255, 255, 255)):
+                raise ValueError(f"Page {index+1}: could not erase OCR region")
+
+    erase(boxes)
+    for attempt in range(2):
+        with recognize(pix, index) as check:
+            extra = detect(check[0])
+        if not extra:
+            break
+        if attempt:
+            raise ValueError(f"Page {index+1}: remaining matches after OCR retry. Review manually.")
+        print("Page", index+1, "additional OCR regions", len(extra), "— review manually")
+        erase(extra)
+        boxes.extend(extra)
+
+    # This page came from our first OCR pass, never the input's hidden text.
+    # Drop the whole image and matched text, then embed only the erased raster.
     for box, _ in boxes:
-        region = ((box + (-PAD, -PAD, PAD, PAD)) * transform).irect & pix.irect
-        if region.is_empty or not pix.set_rect(region, (255, 255, 255)):
-            raise ValueError(f"Page {index+1}: could not erase OCR region")
-    # OCR on white avoids hallucinated characters from black rectangles.
-    with recognize(pix, index) as sanitized:
-        replace_page(doc, index, sanitized)
-    page = doc[index]
+        page.add_redact_annot(box, fill=False)
+    page.apply_redactions(images=pdf.PDF_REDACT_IMAGE_REMOVE, graphics=0)
+    if page.get_images() or page.get_image_info():
+        raise ValueError(f"Page {index+1}: original OCR raster still present")
+    page.insert_image(page.rect, pixmap=pix, overlay=False)
     for box, _ in boxes:
         page.draw_rect(box, color=None, fill=(0, 0, 0))
     return page

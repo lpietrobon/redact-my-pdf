@@ -427,6 +427,9 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
         labels = defaultdict(set)
         known = defaultdict(set)
         rules = document_rules(doc, config, labels, known)
+        def detect_scan(scan):
+            return locate(scan, rules, labels if pseudonymize else None, known, scanned=True)
+
         inserted = []
         outline_only = preview and not pseudonymize
         expected = []
@@ -442,7 +445,7 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
                 for box, _ in boxes:
                     page.add_rect_annot(box).update()
             elif index in scanned and boxes:
-                page = scan_ocr.rebuild(doc, index, boxes)
+                page = scan_ocr.rebuild(doc, index, boxes, detect_scan, expected[-1])
             elif boxes:
                 for box, _ in boxes:
                     page.add_redact_annot(box, fill=(0,0,0))

@@ -390,3 +390,38 @@ values = ["123 Maple St"]
             self.assertFalse(locate(page, [], known=known))
             hits = locate(page, [], known=known, scanned=True)
             self.assertEqual(len(hits), 1)
+
+    def test_later_ocr_finds_name_and_misreads_amount(self):
+        from unittest.mock import patch
+        import scan_ocr
+
+        def reading(text):
+            doc = pdf.open()
+            page = doc.new_page(width=300, height=180)
+            page.insert_text((30, 45), text, fontsize=12, render_mode=3)
+            return doc
+
+        with reading("First\nSecond\n$123.45") as work, pdf.open() as drawing:
+            page = drawing.new_page(width=300, height=180)
+            page.insert_text((30, 45), "First\nSecond\n$123.45", fontsize=12)
+            work[0].insert_image(page.rect, pixmap=page.get_pixmap(dpi=300))
+            boxes = [(work[0].search_for("First")[0], None)]
+            money = {"123.45": work[0].search_for("$123.45")}
+            with patch.object(scan_ocr, "recognize", side_effect=[
+                    reading("     \nSecond\n$923.45"), reading("     \n     \n$923.45")]):
+                result = scan_ocr.rebuild(
+                    work, 0, boxes,
+                    lambda p: [(b, None) for b in p.search_for("Second")], money)
+            self.assertEqual(result.get_text().strip(), "$123.45")
+            self.assertEqual(len(boxes), 2)
+            self.assertEqual(len(result.get_images()), 1)
+
+    def test_scan_protected_amount(self):
+        import scan_ocr
+        with pdf.open() as work, pdf.open() as drawing:
+            page = drawing.new_page(width=300, height=180)
+            page.insert_text((30,45), "$123.45")
+            work.new_page(width=300,height=180).insert_image(page.rect, pixmap=page.get_pixmap(dpi=300))
+            box = page.search_for("$123.45")[0]
+            with self.assertRaisesRegex(ValueError, "overlaps a dollar amount"):
+                scan_ocr.rebuild(work, 0, [(box,None)], lambda p: [], {"123.45":[box]})

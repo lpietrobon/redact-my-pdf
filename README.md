@@ -106,8 +106,12 @@ flowchart TD
     I --> J{Page type}
     J -->|Native| K[Apply PDF redactions]
     J -->|Scan| L[Erase matched pixels with white]
-    L --> M[Generate fresh OCR layer from cleaned pixels]
-    M --> N[Draw black boxes]
+    L --> M{Does another OCR pass find more matches?}
+    M -->|First retry| L
+    M -->|Still present after retry| H
+    M -->|No| T[Remove matched OCR text and discard the first raster]
+    T --> U[Embed only the erased raster]
+    U --> N[Draw black boxes]
     N --> O[Add selectable labels in pseudonymize mode]
     K --> O
     O --> P[Assemble new PDF in page order]
@@ -117,7 +121,9 @@ flowchart TD
     Q -->|No| R[Write verified output]
 ```
 
-**Why erase twice?** The white fill permanently removes matched pixels before the second OCR pass. This prevents black bars from turning into spurious OCR text. The visible black boxes and optional labels are added afterward. Removing them exposes only white pixels. A scan with no matches keeps the first rebuilt page. Blackout previews skip destructive steps and retain sensitive content.
+**Why run OCR again?** Removing text can change how Tesseract reads unrelated fields. The first local OCR pass provides searchable text. Later passes look for missed sensitive fields without replacing untouched text. If another match appears, the tool erases it and checks once more. Persistent matches or erasing nonwhite pixels inside a detected dollar amount block output.
+
+The tool strips the matched text and removes the entire first raster before embedding the cleaned pixels. Removing a visible black box exposes white pixels. A scan with no initial matches keeps the first rebuilt page. Blackout previews contain sensitive content and show only first-pass matches. Review the final output for additional redactions.
 
 **When OCR runs.** Pages without text and pages with summed image coverage of at least 60% are rendered locally. Existing hidden OCR text on these pages is discarded. Smaller embedded images may escape detection. The tool warns about them. If the first OCR pass cannot read a nonblank page, processing stops.
 
