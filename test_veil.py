@@ -322,3 +322,71 @@ values = ["123 Maple St"]
     def test_signature_outside_form_8879(self):
         result = self.extract(["Your signature    Example Ink    Date    04/15/2025"])
         self.assertIn("Ink", result[0])
+
+    def test_blank_page(self):
+        src = self.src.with_name("blank.pdf")
+        with pdf.open() as doc:
+            doc.new_page(width=200, height=200)
+            doc.save(src)
+        run(src, self.out, {})
+        with pdf.open(self.out) as doc:
+            self.assertEqual(len(doc), 1)
+            self.assertFalse(doc[0].get_text())
+
+    def test_mixed_scan(self):
+        import shutil
+        if not shutil.which("tesseract"):
+            self.skipTest("Requires local Tesseract")
+        source = self.src.with_name("mixed.pdf")
+        with pdf.open() as drawing, pdf.open() as doc:
+            pg = drawing.new_page(width=420, height=220)
+            for i, line in enumerate(["Sample income statement", "Samantha Mercer",
+                                      "Gross wages $12,345.67", "Reporting year 2025"]):
+                pg.insert_text((30,40+40*i), line, fontsize=17)
+            pix = pg.get_pixmap(dpi=300)
+            doc.new_page().insert_text((50,50), "Native page")
+            scan = doc.new_page(width=420, height=220)
+            scan.insert_image(scan.rect, pixmap=pix)
+            scan.insert_text((40,80), "StaleHiddenName", render_mode=3)
+            doc.new_page(width=200, height=200)
+            doc.save(source)
+        region = pdf.IRect(128,286,680,330)
+        self.assertGreater(pix.color_count(clip=region), 1)
+        for pseudo in (False, True):
+            run(source, self.out, self.rules, overwrite=True, pseudonymize=pseudo)
+            with pdf.open(self.out) as doc:
+                self.assertEqual(len(doc), 3)
+                self.assertEqual(doc[0].get_text().strip(), "Native page")
+                self.assertFalse(doc[0].get_images())
+                text = doc[1].get_text()
+                self.assertNotIn("StaleHiddenName", text)
+                self.assertNotIn("Samantha", text)
+                self.assertIn("$12,345.67", text)
+                self.assertEqual("Alpha-FullName" in text, pseudo)
+                images = [x for x in range(1, doc.xref_length())
+                          if doc.xref_get_key(x, "Subtype")[1] == "/Image"]
+                self.assertEqual(len(images), 1)
+                cleaned = pdf.Pixmap(doc, images[0])
+                self.assertEqual(cleaned.color_count(clip=region, colors=True),
+                                 {bytes([255,255,255]): region.width*region.height})
+
+    def test_unreadable_scan(self):
+        from unittest.mock import patch
+        src = self.src.with_name("unreadable.pdf")
+        with pdf.open() as doc:
+            doc.new_page(width=100,height=100).draw_rect((10,10,90,90))
+            doc.save(src)
+        with patch("scan_ocr.pdf.get_tessdata", return_value=None):
+            with self.assertRaisesRegex(ValueError, "Tesseract"):
+                run(src,self.out,{})
+        self.assertFalse(self.out.exists())
+
+    def test_scan_only_known_id_typo(self):
+        from veil import locate
+        with pdf.open() as doc:
+            page = doc.new_page()
+            page.insert_text((30,50), "I23-45-6789\nI23-45-6788\nI23-45-678I")
+            known = {"123456789": {"Alpha-SSN"}}
+            self.assertFalse(locate(page, [], known=known))
+            hits = locate(page, [], known=known, scanned=True)
+            self.assertEqual(len(hits), 1)

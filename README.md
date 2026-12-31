@@ -1,6 +1,6 @@
 # redact-my-pdf
 
-Find and remove sensitive information from PDFs with selectable text. Processing runs locally. Built-in rules cover common US tax and contact details. Add personal rules for names, addresses, and identifiers.
+Find and remove sensitive information from native and scanned PDFs. Processing runs locally. Built-in rules cover common US tax and contact details. Add personal rules for names, addresses, and identifiers.
 
 > [!WARNING]
 > **Keep previews private. Blackout previews retain original data.** Keep it private along with the source PDF and your rules. Review every page of the final PDF before sharing.
@@ -8,6 +8,8 @@ Find and remove sensitive information from PDFs with selectable text. Processing
 ## Quick start
 
 Use [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.11 or newer. Run these commands from the repository root. `uv run` installs the locked dependencies automatically. Check the CLI with `uv run redact --help`.
+
+For scans, install Tesseract with English language data once. On macOS run `brew install tesseract`. On Ubuntu run `sudo apt install tesseract-ocr tesseract-ocr-eng`. If discovery fails, set `TESSDATA_PREFIX` to the directory containing `eng.traineddata`. Native text pages do not require Tesseract.
 
 ### 1. Prepare your rules
 
@@ -86,6 +88,41 @@ done
 
 After reviewing the previews, remove `--preview` to redact the originals into `output/`. Each file is scanned independently.
 
+## How the PDF is rebuilt
+
+The CLI classifies each page separately. It runs OCR before looking for matches across the document, so a phone number on a scan can help identify the same number on a native page.
+
+```mermaid
+flowchart TD
+    A[Flatten form fields] --> B{Page has text and low image coverage?}
+    B -->|Yes| C[Keep native text and layout]
+    B -->|No| D[Render RGB pixels at 300 dpi]
+    D --> E{Entirely white?}
+    E -->|Yes| F[Create empty page]
+    E -->|No| G[Local English OCR on rendered pixels]
+    G -->|No usable text| H[Stop without writing output]
+    G -->|Text found| I[Collect rules and find matches]
+    C --> I
+    I --> J{Page type}
+    J -->|Native| K[Apply PDF redactions]
+    J -->|Scan| L[Erase matched pixels with white]
+    L --> M[Generate fresh OCR layer from cleaned pixels]
+    M --> N[Draw black boxes]
+    N --> O[Add selectable labels in pseudonymize mode]
+    K --> O
+    O --> P[Assemble new PDF in page order]
+    F --> P
+    P --> Q{Remaining matches, missing labels or changed dollar amounts?}
+    Q -->|Yes| H
+    Q -->|No| R[Write verified output]
+```
+
+**Why erase twice?** The white fill permanently removes matched pixels before the second OCR pass. This prevents black bars from turning into spurious OCR text. The visible black boxes and optional labels are added afterward. Removing them exposes only white pixels. A scan with no matches keeps the first rebuilt page. Blackout previews skip destructive steps and retain sensitive content.
+
+**When OCR runs.** Pages without text and pages with summed image coverage of at least 60% are rendered locally. Existing hidden OCR text on these pages is discarded. Smaller embedded images may escape detection. The tool warns about them. If the first OCR pass cannot read a nonblank page, processing stops.
+
+**Review every scanned page.** OCR can misread names, numbers, handwriting and signatures. For known nine-digit IDs the scanner also checks a single O/0 or I/l/|/1 confusion in a word. The output checks reuse the same rules and cannot prove that OCR recognized everything. Check amounts against the original scan, especially when using extracted text for analysis.
+
 ## Customize matching
 
 Use a TOML file for reusable rules and a text file for one-off phrases. You can combine them.
@@ -153,7 +190,7 @@ Client reference AZ-204
 
 - **Automatic matches.** Check US tax IDs, masked numbers, phone numbers, email addresses, and labeled bank details and birth dates. Other numbers can resemble IDs.
 - **Financial values.** The tool stops if counts of extracted dollar amounts change on a page. Some tax forms decode ordinary text as `$14` in unusually tall boxes. Horizontal matches over three times as tall as they are wide are excluded from this check only. Review unusually compressed figures, unlabeled amounts and table alignment yourself.
-- **Images and layout.** This prototype has no OCR. Blank or image-only pages stop processing. Images on mixed pages, outlined lettering, and text split across lines can escape detection.
+- **Images and layout.** See [how scanned pages are handled](#how-the-pdf-is-rebuilt). Images on mixed pages, outlined lettering, and text split across lines can escape detection.
 - **Hidden data.** The tool flattens form fields and copies pages into a new PDF without links, annotations, or widgets. It reuses the original detectors and cannot guarantee complete metadata or sensitive data removal.
 
 ## Run the tests

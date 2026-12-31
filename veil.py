@@ -8,6 +8,7 @@ import re
 import tomllib
 
 import pymupdf as pdf
+import scan_ocr
 
 AUTO = [
     r"\d{3}[-. ]\d{2}[-. ]\d{4}", r"\d{9}", r"\d{2}-\d{7}",
@@ -179,7 +180,7 @@ def split_ssns(page, words, known):
         yield box, known.get(digits, set())
 
 
-def locate(page, rules, labels=None, known=None):
+def locate(page, rules, labels=None, known=None, scanned=False):
     labels = labels or {}
     boxes = []
     singles = []
@@ -202,6 +203,9 @@ def locate(page, rules, labels=None, known=None):
                         rect |= box
                     boxes.append((rect, labels.get(rule.pattern, set())))
     words = page.get_text("words")
+    if scanned and known:
+        for rect, owners in scan_ocr.known_id_boxes(page, known):
+            boxes.append((rect, owners if labels else set()))
     for rect, owners in split_ssns(page, words, known or {}):
         boxes.append((rect, owners if labels else set()))
     for word in words:
@@ -311,14 +315,14 @@ def position(page, box):
             f"{100 * center.y / page.rect.height:.0f}% from top")
 
 
-def verify_page(page, before, rules, tokens, label_boxes, known=None):
+def verify_page(page, before, rules, tokens, label_boxes, known=None, scanned=False):
     """Report both failures without exposing text, amounts or configured rules."""
     issues = []
     for token, count in tokens.items():
         if page.get_text().count(token) < count:
             issues.append("Missing replacement")
             break
-    remaining = locate(page, rules, known=known)
+    remaining = locate(page, rules, known=known, scanned=scanned)
     for box, _ in remaining[:5]:
         overlap = any(box.intersects(rect) for rect in label_boxes)
         kind = "Remaining match overlapping a replacement" if overlap else "Remaining match"
@@ -419,29 +423,29 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
         doc.bake(annots=False, widgets=True)
         if pseudonymize:
             validate_labels(config)
+        scanned = scan_ocr.prepare(doc)
         labels = defaultdict(set)
         known = defaultdict(set)
         rules = document_rules(doc, config, labels, known)
         inserted = []
         outline_only = preview and not pseudonymize
         expected = []
-        for page in doc:
-            if not page.get_text().strip():
-                raise ValueError(f"Page {page.number+1} needs manual review or OCR")
-            if page.get_image_info():
-                print("Image content requires visual review on page", page.number+1)
+        for index in range(len(doc)):
+            page = doc[index]
             expected.append(amounts(page))
-            boxes = locate(page, rules, labels if pseudonymize else None, known)
+            boxes = locate(page, rules, labels if pseudonymize else None, known, index in scanned)
             for field, token in form8879_fields(page, pseudonymize):
                 boxes = [(box, name) for box, name in boxes if not field.contains(box)]
                 boxes.append((field, token))
             print("Page", page.number+1, "regions", len(boxes))
-            for box, label in boxes:
-                if outline_only:
+            if outline_only:
+                for box, _ in boxes:
                     page.add_rect_annot(box).update()
-                else:
+            elif index in scanned and boxes:
+                page = scan_ocr.rebuild(doc, index, boxes)
+            elif boxes:
+                for box, _ in boxes:
                     page.add_redact_annot(box, fill=(0,0,0))
-            if boxes and not outline_only:
                 page.apply_redactions(images=2, graphics=2)
             tokens = Counter()
             label_boxes = []
@@ -459,7 +463,7 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
             data = clean.tobytes(garbage=4, deflate=True)
             with pdf.open(stream=data, filetype="pdf") as check:
                 for page, before in zip(check, expected, strict=True):
-                    verify_page(page, before, rules, *inserted[page.number], known)
+                    verify_page(page, before, rules, *inserted[page.number], known, page.number in scanned)
     output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output.parent, delete=False) as f:
         temp = Path(f.name)
