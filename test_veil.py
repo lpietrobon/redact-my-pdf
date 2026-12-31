@@ -285,3 +285,40 @@ values = ["123 Maple St"]
                 self.assertEqual(page.get_text().count("Alpha-SSN"), int(pseudo))
                 self.assertEqual(sorted(w[4] for w in page.get_text("words") if w[1]>140),
                                  sorted(["012","34","5679","987","65","2024","$5,678.00"]))
+
+    def test_form_8879(self):
+        for revision in (2021, 2026):
+            with self.subTest(revision=revision), pdf.open() as doc:
+                page = doc.new_page(width=612, height=792)
+                page.insert_text((36,50), "Form 8879   IRS e-file Signature Authorization")
+                page.insert_text((36,200), "$123.45   98765")
+                for i, role in enumerate(("Taxpayer", "Spouse")):
+                    y = 405 + i*110
+                    page.insert_text((36,y), role + "'s PIN:", fontsize=9)
+                    if revision == 2021:
+                        page.insert_text((471,y+20), "Enter five digits", fontsize=7)
+                        page.insert_text((474,y+6), "54321")
+                    else:
+                        page.insert_text((405,y+13), "(five digits, not all zeros)", fontsize=8)
+                        page.insert_text((511,y+15), "54321")
+                    label = "Your" if i == 0 else "Spouse's"
+                    page.insert_text((36,y+85), label+" signature", fontsize=9)
+                    page.insert_text((150,y+85), "Unlisted Cursive", fontname="heit", fontsize=16)
+                    page.insert_text((403,y+85), "Date   04/15/2025", fontsize=9)
+                src = self.src.with_name(f"form{revision}.pdf")
+                doc.save(src)
+                for pseudo in (True, False):
+                    run(src, self.out, self.rules, overwrite=True, pseudonymize=pseudo)
+                    with pdf.open(self.out) as result:
+                        text = result[0].get_text()
+                        self.assertNotIn("Cursive", text)
+                        self.assertNotIn("54321", text)
+                        self.assertIn("$123.45   98765", text)
+                        self.assertEqual(text.count("04/15/2025"), 2)
+                        for role in ("Taxpayer", "Spouse"):
+                            for field in ("PIN", "Signature"):
+                                self.assertEqual(text.count(f"{role}-{field}"), int(pseudo))
+
+    def test_signature_outside_form_8879(self):
+        result = self.extract(["Your signature    Example Ink    Date    04/15/2025"])
+        self.assertIn("Ink", result[0])

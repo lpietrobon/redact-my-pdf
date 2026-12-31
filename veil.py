@@ -346,6 +346,67 @@ def verify_page(page, before, rules, tokens, label_boxes, known=None):
                          ". Output was not written.")
 
 
+def form8879_fields(page, pseudonymize):
+    """Use printed anchors so cursive glyphs need not decode as names."""
+    words = page.get_text("words")
+    width, height = page.cropbox.width, page.cropbox.height
+    if not any(w[4] == "8879" and w[1] < height * .15 for w in words):
+        return []
+    if not page.search_for("Signature Authorization") and not page.search_for("Your signature"):
+        print("Page", page.number+1, "possible Form 8879: check signatures and PINs manually")
+        return []
+
+    fields = []
+    detected = set()
+    scale = width / 612
+
+    def add(box, label):
+        # Cover blank-looking fields too, but never imply a blank form was signed.
+        has_text = any(box.contains(pdf.Point((w[0]+w[2])/2, (w[1]+w[3])/2)) and any(c.isalnum() for c in w[4])
+                       for w in words)
+        detected.add(label)
+        fields.append((box, label if pseudonymize and has_text else None))
+
+    for word in words:
+        x, y, right, bottom, value = word[:5]
+        if y < height * .45 or x > width * .25:
+            continue
+        row = [w for w in words if abs(w[1] - y) < 4 * scale]
+        left = [w[4].lower() for w in row if w[0] < x]
+        if "your" in left or any(t.startswith("taxpayer") for t in left):
+            role = "Taxpayer"
+        elif any(t.startswith("spouse") for t in left):
+            role = "Spouse"
+        elif any(t.startswith("ero") for t in left):
+            role = "ERO"
+        else:
+            continue
+        if value.lower() == "signature":
+            dates = [w[0] for w in row if w[4].lower() == "date" and w[0] > width * .45]
+            if dates:
+                add(pdf.Rect(right + scale, y - 16*scale, min(dates) - 2*scale,
+                             bottom + 2*scale), role + "-Signature")
+        elif value.upper().startswith("EFIN/PIN"):
+            add(pdf.Rect(.655*width, y - 10*scale, .95*width, bottom + 2*scale), "ERO-PIN")
+        elif value.upper().rstrip(":") == "PIN":
+            # Older forms put the boxes above "Enter five digits". Newer
+            # forms put them to the right of "(five digits, not all zeros)".
+            for w in words:
+                if not (0 < w[1]-y < 40*scale and w[0] > .65*width):
+                    continue
+                if w[4].lower() == "enter" and w[0] > .73*width:
+                    add(pdf.Rect(w[0]-5*scale, w[1]-22*scale, w[0]+72*scale,
+                                 w[1]-scale), role + "-PIN")
+                    break
+                if w[4].lower().startswith("zeros)"):
+                    add(pdf.Rect(w[2]+scale, w[1]-5*scale, .95*width,
+                                 w[1]+17*scale), role + "-PIN")
+                    break
+    if not {"Taxpayer-Signature", "Spouse-Signature", "Taxpayer-PIN", "Spouse-PIN"} <= detected:
+        print("Page", page.number+1, "review Form 8879 manually: incomplete field detection")
+    return fields
+
+
 def run(source, output, config, preview=False, overwrite=False, pseudonymize=False):
     if source.resolve() == output.resolve() or (output.exists() and source.samefile(output)):
         raise ValueError("Output cannot replace the source")
@@ -371,6 +432,9 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
                 print("Image content requires visual review on page", page.number+1)
             expected.append(amounts(page))
             boxes = locate(page, rules, labels if pseudonymize else None, known)
+            for field, token in form8879_fields(page, pseudonymize):
+                boxes = [(box, name) for box, name in boxes if not field.contains(box)]
+                boxes.append((field, token))
             print("Page", page.number+1, "regions", len(boxes))
             for box, label in boxes:
                 if outline_only:

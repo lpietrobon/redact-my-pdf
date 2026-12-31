@@ -130,6 +130,8 @@ standalone = false
 
 ### Matching tips
 
+- **IRS Form 8879** — The scanner uses printed labels to cover signature lines and PIN boxes, including signatures in fonts that do not decode as names. It also covers the ERO signature and EFIN/PIN on recognized layouts. Pseudonymization uses role labels such as `Taxpayer-Signature` and `Spouse-PIN` when text is detected. Empty or unreadable fields may be blacked out. Check the preview for every signature, PIN and adjacent date, especially on vendor-specific layouts. Missing or unreadable form headings can prevent detection entirely.
+
 - **Split SSNs on Form 1040** — Enter the complete number as a quoted `ssn` under each `[[person]]`, including any leading zeros. The scanner checks adjacent 3–2–4 groups on the same row against known numbers, even when the field label is unreadable. It also checks nine-digit `identifiers`. Unknown split numbers require a nearby readable SSN or Social Security number label and are blacked out. Never list the three fragments separately. Inspect both taxpayer and spouse fields in the preview.
 
 - **Phones** — A formatted US number anywhere in the PDF also matches its digits-only version on every page. Unrecognized ten-digit strings stay visible. US toll-free numbers such as `1-800-829-4477` are excluded unless explicitly requested.
