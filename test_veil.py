@@ -149,3 +149,29 @@ values = ["123 Maple St"]
         run(source,self.out,{"person":[person]},pseudonymize=True)
         with pdf.open(self.out) as doc:
             self.assertEqual(doc[0].get_text().split(), ["$20.00","Alpha-First"])
+
+    def test_replacement_collision_diagnostic(self):
+        # The generated label triggers a phrase rule. No dollar signs exist.
+        src = self.src.with_name("collision.pdf")
+        with pdf.open() as doc:
+            doc.new_page().insert_text((50,50), "Samantha Mercer")
+            doc.save(src)
+        config = {"person": [dict(first="Samantha", last="Mercer", pseudonym="Alpha")],
+                  "phrases": ["Alpha"]}
+        with self.assertRaises(ValueError) as caught:
+            run(src, self.out, config, pseudonymize=True)
+        message = str(caught.exception)
+        self.assertIn("PDF page 1: Remaining match overlapping a replacement", message)
+        self.assertIn("% from left", message)
+        for secret in ("Alpha", "Samantha", "Mercer", "Dollar"):
+            self.assertNotIn(secret, message)
+        self.assertFalse(self.out.exists())
+
+    def test_amount_diagnostic(self):
+        with self.assertRaises(ValueError) as caught:
+            run(self.src, self.out, {"phrases": ["6789"]})
+        message = str(caught.exception)
+        self.assertIn("Dollar amount check failed", message)
+        self.assertNotIn("Remaining match", message)
+        self.assertNotIn("6789", message)
+        self.assertFalse(self.out.exists())

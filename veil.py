@@ -225,6 +225,33 @@ def amounts(page):
     return Counter(re.findall(r"\$\s*[\d,]+(?:\.\d{2})?", page.get_text()))
 
 
+def verify_page(page, before, rules, tokens, label_boxes):
+    """Report both failures without exposing text, amounts or configured rules."""
+    issues = []
+    for token, count in tokens.items():
+        if page.get_text().count(token) < count:
+            issues.append("Missing replacement")
+            break
+    remaining = locate(page, rules)
+    for box, _ in remaining[:5]:
+        center = (box.tl + box.br) / 2 * page.rotation_matrix
+        x = 100 * center.x / page.rect.width
+        y = 100 * center.y / page.rect.height
+        overlap = any(box.intersects(rect) for rect in label_boxes)
+        kind = "Remaining match overlapping a replacement" if overlap else "Remaining match"
+        issues.append(f"{kind} at {x:.0f}% from left, {y:.0f}% from top")
+    if len(remaining) > 5:
+        issues.append(f"{len(remaining)-5} more matching regions")
+    after = amounts(page)
+    if before != after:
+        removed = (before - after).total()
+        added = (after - before).total()
+        issues.append(f"Dollar amount check failed ({removed} missing, {added} new in extracted text)")
+    if issues:
+        raise ValueError(f"PDF page {page.number+1}: " + " | ".join(issues) +
+                         ". Output was not written.")
+
+
 def run(source, output, config, preview=False, overwrite=False, pseudonymize=False):
     if source.resolve() == output.resolve() or (output.exists() and source.samefile(output)):
         raise ValueError("Output cannot replace the source")
@@ -258,12 +285,14 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
             if boxes and not outline_only:
                 page.apply_redactions(images=2, graphics=2)
             tokens = Counter()
+            label_boxes = []
             for box, label in boxes:
                 if label and write_label(page, box, label):
                     tokens[label] += 1
+                    label_boxes.append(box)
                 if preview and pseudonymize:
                     page.draw_rect(box, color=(1, 0, 0), width=0.5)
-            inserted.append(tokens)
+            inserted.append((tokens, label_boxes))
         if outline_only:
             data = doc.tobytes()
         else:
@@ -271,11 +300,7 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
             data = clean.tobytes(garbage=4, deflate=True)
             with pdf.open(stream=data, filetype="pdf") as check:
                 for page, before in zip(check, expected, strict=True):
-                    for token, count in inserted[page.number].items():
-                        if page.get_text().count(token) < count:
-                            raise ValueError(f"Missing replacement on page {page.number+1}")
-                    if locate(page, rules) or before != amounts(page):
-                        raise ValueError(f"Remaining match or changed dollar amount on page {page.number+1}")
+                    verify_page(page, before, rules, *inserted[page.number])
     output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output.parent, delete=False) as f:
         temp = Path(f.name)
