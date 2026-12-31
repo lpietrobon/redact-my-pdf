@@ -175,6 +175,7 @@ standalone = false
 
 ### Matching tips
 
+- **Recipient’s TIN** — When the heading is readable, the scanner covers the area below it or a detected inline value, even if OCR garbles the mask. Look for `Recipient TIN field` in the log and check the entire box in the preview. Unrecognized digits stay blacked out. Unreadable headings and unusual layouts can still be missed.
 - **Masked SSNs** — Keep the full SSN under each person. A five-character mask followed by four digits, or a suffix with an explicit SSN label, can map to `Alpha-SSN`. Shared suffixes get `Shared-SSN`. Unknown masks are blacked out. Never add the bare last four as an identifier.
 - **Address ownership** — Top-level `addresses` produce `Address`. Put an `addresses` list inside a person section for `Alpha-Address`. The same match for multiple people produces `Shared-Address`. Each component is matched separately. Very narrow fields may still be blacked out.
 

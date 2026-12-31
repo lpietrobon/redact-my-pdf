@@ -370,6 +370,50 @@ def verify_page(page, before, rules, tokens, label_boxes, known=None, scanned=Fa
                          ". Output was not written.")
 
 
+def recipient_tin_fields(page, known, pseudonymize):
+    """Protect the field even when OCR omits the mask or the entire value."""
+    words = page.get_text("words")
+    for w in words:
+        if re.sub("[^a-z]", "", w[4].lower()) not in {"recipient", "recipients"}:
+            continue
+        row = sorted((v for v in words if v[0] >= w[2]-1 and
+                      abs(v[3]-w[3]) <= 3), key=lambda v: v[0])
+        if not row or row[0][0]-w[2] > 14 or row[0][4].upper().rstrip(":#") != "TIN":
+            continue
+        heading = pdf.Rect(w[:4]) | pdf.Rect(row[0][:4])
+        scale = min(1.3, max(.8, heading.width / 64))
+        # A standalone heading marks a box below. Inline forms put a value
+        # immediately after TIN. Stop before the next column in either case.
+        x = max(0, heading.x0 - 2)
+        top = heading.y1 + 1
+        right = x + 96 * scale
+        if len(row) > 1:
+            nxt = row[1]
+            if nxt[0] - heading.x1 < 16 and re.search(r"[0-9*xX•#]", nxt[4]):
+                x = heading.x1 + 1
+                top = heading.y0 - 2
+                right = x + 96 * scale
+            else:
+                right = min(right, nxt[0] - 3)
+        bottom = heading.y1 + (3 if x > heading.x1 else 24 * scale)
+        box = pdf.Rect(x, top, right, bottom) & (page.rect * page.derotation_matrix)
+        if box.is_empty:
+            continue
+        values = sorted((v for v in words if box.contains(pdf.Point(
+            (v[0]+v[2])/2, (v[1]+v[3])/2))), key=lambda v: v[0])
+        digits = re.sub(r"[^0-9]", "", "".join(v[4] for v in values))
+        owners = set()
+        if len(digits) in (4, 9):
+            for ssn, names in known.items():
+                if ssn.endswith(digits):
+                    owners.update(names)
+        label = None
+        if pseudonymize and owners:
+            label = next(iter(owners)) if len(owners) == 1 else "Shared-SSN"
+        print(f"Page {page.number+1}: Recipient TIN field at {position(page, box)}. Check coverage.")
+        yield box, label
+
+
 def form8879_fields(page, pseudonymize):
     """Use printed anchors so cursive glyphs need not decode as names."""
     words = page.get_text("words")
@@ -458,7 +502,9 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
             page = doc[index]
             expected.append(amounts(page))
             boxes = locate(page, rules, labels if pseudonymize else None, known, index in scanned)
-            for field, token in form8879_fields(page, pseudonymize):
+            fields = form8879_fields(page, pseudonymize)
+            fields.extend(recipient_tin_fields(page, known, pseudonymize))
+            for field, token in fields:
                 boxes = [(box, name) for box, name in boxes if not field.contains(box)]
                 boxes.append((field, token))
             print("Page", page.number+1, "regions", len(boxes))

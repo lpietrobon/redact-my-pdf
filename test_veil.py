@@ -463,3 +463,58 @@ values = ["123 Maple St"]
             page.draw_rect(page.rect,fill=(0,0,0))
             with self.assertRaisesRegex(ValueError, "not fully erased"):
                 scan_ocr.verify_erasure(page,[pdf.Rect(20,30,200,60)])
+
+    def test_recipient_tin(self):
+        src = self.src.with_name("recipient.pdf")
+        with pdf.open() as doc:
+            page = doc.new_page()
+            for y, value in ((40,"#**_**_6789"),(125,"#**_**_6739")):
+                page.insert_text((30,y),"RECIPIENT'S TIN",fontsize=8)
+                page.insert_text((32,y+18),value,fontsize=10)
+                page.insert_text((132,y),"Box 1",fontsize=8)
+                page.insert_text((132,y+18),"$6789.00")
+            page.insert_text((30,210),"Recipient's TIN:  #6789",fontsize=10)
+            page.insert_text((30,245),"2025   6789")
+            doc.save(src)
+        run(src,self.out,self.rules,pseudonymize=True)
+        with pdf.open(self.out) as result:
+            text = result[0].get_text()
+            self.assertEqual(text.count("Alpha-SSN"),2)
+            self.assertEqual(text.count("$6789.00"),2)
+            self.assertEqual(text.count("6789"),3)
+            self.assertNotIn("6739",text)
+
+    def test_recipient_tin_missing_ocr_value(self):
+        from veil import recipient_tin_fields
+        import scan_ocr
+        with pdf.open() as doc, pdf.open() as drawing:
+            pg = drawing.new_page(width=300,height=150)
+            pg.insert_text((30,58),"***-**-6789",fontsize=10)
+            page = doc.new_page(width=300,height=150)
+            page.insert_image(page.rect,pixmap=pg.get_pixmap(dpi=300))
+            page.insert_text((30,40),"Recipient's TIN",fontsize=8,render_mode=3)
+            fields = list(recipient_tin_fields(page, {}, True))
+            self.assertEqual(len(fields),1)
+            self.assertIsNone(fields[0][1])
+            self.assertTrue(fields[0][0].contains(pg.search_for("***-**-6789")[0]))
+
+    def test_recipient_tin_scan(self):
+        import shutil
+        if not shutil.which("tesseract"):
+            self.skipTest("Requires local Tesseract")
+        src = self.src.with_name("scan-tin.pdf")
+        with pdf.open() as doc, pdf.open() as drawing:
+            pg = drawing.new_page(width=360,height=160)
+            pg.insert_text((30,45),"RECIPIENT'S TIN",fontsize=8)
+            pg.insert_text((30,63),"***-**-6789",fontsize=8)
+            pg.insert_text((185,63),"2025  $6789.00",fontsize=11)
+            original = pg.get_pixmap(dpi=300)
+            region = (pdf.Rect(30,55,80,65)*pdf.Matrix(300/72,300/72)).irect
+            self.assertGreater(original.color_count(clip=region),1)
+            doc.new_page(width=360,height=160).insert_image(pg.rect,pixmap=original)
+            doc.save(src)
+        run(src,self.out,self.rules,pseudonymize=True)
+        with pdf.open(self.out) as result:
+            pix = pdf.Pixmap(result,result[0].get_images()[0][0])
+            self.assertEqual(pix.color_count(clip=region),1)
+            self.assertGreater(pix.color_count(clip=(pdf.Rect(185,52,280,66)*pdf.Matrix(300/72,300/72)).irect),1)
