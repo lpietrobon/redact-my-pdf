@@ -257,7 +257,25 @@ def position(page, box):
             f"{100 * center.y / page.rect.height:.0f}% from top")
 
 
-def verify_page(page, before, rules, tokens, label_boxes):
+def unchanged_regions(original, page, boxes):
+    """Compare only disputed regions, in display coordinates, without writing images."""
+    if original.rect != page.rect or original.rotation != page.rotation:
+        return False
+    for box in boxes:
+        clip = box * page.rotation_matrix
+        if clip.is_empty or clip not in page.rect:
+            return False
+        clip = (clip + (-1, -1, 1, 1)) & page.rect
+        if clip.get_area() > 1_000_000:
+            return False
+        before = original.get_pixmap(clip=clip, dpi=216)
+        after = page.get_pixmap(clip=clip, dpi=216)
+        if not before.width or not before.height or before.irect != after.irect or before.samples != after.samples:
+            return False
+    return True
+
+
+def verify_page(page, before, rules, tokens, label_boxes, source):
     """Report both failures without exposing text, amounts or configured rules."""
     issues = []
     for token, count in tokens.items():
@@ -276,11 +294,19 @@ def verify_page(page, before, rules, tokens, label_boxes):
     current = Counter({k: len(v) for k, v in after.items()})
     if original != current:
         removed, added = original - current, current - original
-        issues.append(f"Dollar amount check failed ({removed.total()} missing, "
-                      f"{added.total()} new in extracted text)")
-        for kind, diff, locations in (("Original", removed, before), ("Output", added, after)):
-            candidates = [box for key in diff for box in locations[key]]
-            for box in candidates[:5]:
+        # Inspect every occurrence of repeated values, since we cannot tell
+        # which occurrence disappeared from the text layer.
+        candidates = [(kind, box)
+                      for kind, diff, locations in (("Original", removed, before),
+                                                    ("Output", added, after))
+                      for key in diff for box in locations[key]]
+        if unchanged_regions(source[page.number], page, [box for _, box in candidates]):
+            print(f"Warning: PDF page {page.number+1}: dollar amount extraction changed "
+                  "but disputed regions look identical. Review before using extracted text.")
+        else:
+            issues.append(f"Dollar amount check failed ({removed.total()} missing, "
+                          f"{added.total()} new in extracted text)")
+            for kind, box in candidates[:5]:
                 issues.append(f"{kind} amount candidate at {position(page, box)}")
     if issues:
         raise ValueError(f"PDF page {page.number+1}: " + " | ".join(issues) +
@@ -333,9 +359,9 @@ def run(source, output, config, preview=False, overwrite=False, pseudonymize=Fal
         else:
             clean.insert_pdf(doc, links=False, annots=False, widgets=False)
             data = clean.tobytes(garbage=4, deflate=True)
-            with pdf.open(stream=data, filetype="pdf") as check:
+            with pdf.open(stream=data, filetype="pdf") as check, pdf.open(source) as original:
                 for page, before in zip(check, expected, strict=True):
-                    verify_page(page, before, rules, *inserted[page.number])
+                    verify_page(page, before, rules, *inserted[page.number], original)
     output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output.parent, delete=False) as f:
         temp = Path(f.name)

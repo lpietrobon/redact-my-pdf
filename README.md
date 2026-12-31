@@ -148,7 +148,7 @@ Client reference AZ-204
 ## What to verify
 
 - **Automatic matches.** Check US tax IDs, masked numbers, phone numbers, email addresses, and labeled bank details and birth dates. Other numbers can resemble IDs.
-- **Financial values.** The tool stops if dollar-prefixed amounts change on a page or its detectors still find matches. Check unlabeled amounts and table alignment yourself.
+- **Financial values.** When dollar amount counts differ in extracted text, the tool compares all affected regions at 216 dpi in memory. Identical pixels trigger a warning because the text layer may still be unreliable. A visible difference, an unverifiable region or a remaining sensitive match stops output. This check cannot detect sensitive text that the PDF decoder never recognized. Check unlabeled amounts and table alignment yourself.
 - **Images and layout.** This prototype has no OCR. Blank or image-only pages stop processing. Images on mixed pages, outlined lettering, and text split across lines can escape detection.
 - **Hidden data.** The tool flattens form fields and copies pages into a new PDF without links, annotations, or widgets. It reuses the original detectors and cannot guarantee complete metadata or sensitive data removal.
 

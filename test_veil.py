@@ -199,3 +199,31 @@ values = ["123 Maple St"]
         self.assertIn("Original amount candidate at", str(error.exception))
         self.assertNotIn("123", str(error.exception))
         self.assertFalse(self.out.exists())
+
+    def test_extraction_mismatch_without_visual_change(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from veil import amounts, verify_page
+        with pdf.open() as src, pdf.open() as dst:
+            for doc in (src, dst):
+                page = doc.new_page()
+                page.insert_text((50,50), "Printed form")
+                page.set_rotation(90)
+            src[0].insert_text((50,100), "$14", render_mode=3)
+            dst[0].draw_rect((200,200,260,225), fill=(0,0,0))
+            log = StringIO()
+            with redirect_stdout(log):
+                verify_page(dst[0], amounts(src[0]), [], {}, [], src)
+            self.assertIn("Warning: PDF page 1", log.getvalue())
+            self.assertNotIn("$14", log.getvalue())
+
+    def test_changed_duplicate_amount_on_rotated_page(self):
+        from veil import amounts, verify_page
+        with pdf.open() as src, pdf.open() as dst:
+            for doc in (src, dst):
+                page = doc.new_page()
+                page.insert_text((50,50), "$14")
+                page.set_rotation(90)
+            src[0].insert_text((50,100), "$14")
+            with self.assertRaisesRegex(ValueError, "Dollar amount check failed"):
+                verify_page(dst[0], amounts(src[0]), [], {}, [], src)
